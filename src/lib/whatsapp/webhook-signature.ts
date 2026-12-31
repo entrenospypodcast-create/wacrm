@@ -54,6 +54,8 @@ function signatureMatches(rawBody: string, signatureHeader: string, secret: stri
 export interface WebhookSigner {
   secret: string
   hasOtherApps: boolean
+  /** Set when the delivery came through this account's secret Dualhook URL. */
+  dualhookAccountId?: string
 }
 
 export function verifyMetaWebhookSignature(

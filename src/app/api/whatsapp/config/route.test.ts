@@ -279,6 +279,16 @@ describe('POST /api/whatsapp/config registration state', () => {
   })
 })
 
+describe('POST /api/whatsapp/config con Dualhook', () => {
+  it('nunca registra ni suscribe el número, aunque escriban un PIN', async () => {
+    const res = await saveConfig({ access_token: 'dh_live_x' })
+    expect(await res.json()).toMatchObject({ success: true, registered: true })
+    expect(meta.registerPhoneNumber).not.toHaveBeenCalled()
+    expect(meta.subscribeWabaToApp).not.toHaveBeenCalled()
+    expect(configInserts).toHaveLength(1)
+  })
+})
+
 describe('DELETE /api/whatsapp/config', () => {
   it.each(['viewer', 'agent'])('refuses the %s role and deletes nothing', async (role) => {
     callerRole = role

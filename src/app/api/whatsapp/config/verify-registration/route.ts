@@ -1,3 +1,4 @@
+import { isDualhookKey } from '@/lib/whatsapp/dualhook'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { getSessionUser, resolveProfileAccountId } from '@/lib/auth/session-user'
@@ -109,7 +110,10 @@ export async function GET() {
   }
 
   // 2. WABA subscription — only meaningful if we have a waba_id
-  if (config.waba_id) {
+  const viaDualhook = isDualhookKey(accessToken)
+  if (viaDualhook) {
+    // Dualhook no deja consultar la suscripción: queda sin comprobar (null).
+  } else if (config.waba_id) {
     try {
       const subs = await getSubscribedApps({
         wabaId: config.waba_id,
@@ -138,7 +142,7 @@ export async function GET() {
 
   const live =
     checks.phone_metadata_ok &&
-    (checks.waba_subscribed_to_app ?? false) &&
+    (checks.waba_subscribed_to_app ?? viaDualhook) &&
     checks.locally_marked_registered
 
   return NextResponse.json({

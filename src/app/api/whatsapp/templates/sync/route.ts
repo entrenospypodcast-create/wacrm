@@ -5,6 +5,7 @@ import {
   toErrorResponse,
 } from '@/lib/auth/account'
 import { metaApiBase } from '@/lib/whatsapp/meta-version'
+import { DUALHOOK_API_BASE, dualhookPageUrl, isDualhookKey } from '@/lib/whatsapp/dualhook'
 import { normalizeStatus } from '@/lib/whatsapp/template-status-normalize'
 import type { TemplateButton, TemplateSampleValues } from '@/types'
 import {
@@ -146,7 +147,7 @@ export async function POST() {
     const metaTemplates: MetaTemplate[] = []
     let nextUrl:
       | string
-      | null = `${META_API_BASE}/${wabaId}/message_templates?limit=100&fields=id,name,language,status,category,components,quality_score`
+      | null = `${isDualhookKey(accessToken) ? DUALHOOK_API_BASE : META_API_BASE}/${wabaId}/message_templates?limit=100&fields=id,name,language,status,category,components,quality_score`
     const PAGE_CAP = 20
     let pageCount = 0
 
@@ -172,7 +173,8 @@ export async function POST() {
         paging?: { next?: string }
       } = await metaRes.json()
       if (metaBody.data) metaTemplates.push(...metaBody.data)
-      nextUrl = metaBody.paging?.next ?? null
+      const next = metaBody.paging?.next ?? null
+      nextUrl = next && isDualhookKey(accessToken) ? dualhookPageUrl(next) : next
     }
 
     let inserted = 0

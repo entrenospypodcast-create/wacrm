@@ -10,6 +10,7 @@
  */
 
 import { isBusinessScopedUserId } from './wa-identity'
+import { DUALHOOK_API_BASE, isDualhookKey, isDualhookUrl } from './dualhook'
 import { metaApiBase } from './meta-version'
 import { getT } from '@/lib/i18n/translate'
 import { resolveMetaMediaLink } from '@/lib/storage/media-access'
@@ -19,6 +20,10 @@ import { isMetaMediaId, parseMetaMediaUrl } from './meta-media-url'
 const ti = getT('Validation.interactive')
 
 const META_API_BASE = metaApiBase()
+
+function apiBaseFor(accessToken: string): string {
+  return isDualhookKey(accessToken) ? DUALHOOK_API_BASE : META_API_BASE
+}
 
 export interface MetaSendResult {
   messageId: string
@@ -136,7 +141,7 @@ export async function verifyPhoneNumber(
   args: VerifyPhoneNumberArgs
 ): Promise<MetaPhoneInfo> {
   const { phoneNumberId, accessToken } = args
-  const url = `${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,verified_name,quality_rating`
+  const url = `${apiBaseFor(accessToken)}/${phoneNumberId}?fields=id,display_phone_number,verified_name,quality_rating`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
@@ -152,7 +157,7 @@ const APP_SECRET_CHECK_TIMEOUT_MS = 10_000
 const META_INVALID_TOKEN_CODE = 190
 
 async function fetchAppIdOfToken(accessToken: string): Promise<string | null> {
-  const response = await fetch(`${META_API_BASE}/app?fields=id`, {
+  const response = await fetch(`${apiBaseFor(accessToken)}/app?fields=id`, {
     headers: { Authorization: `Bearer ${accessToken}` },
     signal: AbortSignal.timeout(APP_SECRET_CHECK_TIMEOUT_MS),
   })
@@ -168,7 +173,7 @@ async function inspectTokenAsApp(args: {
 }): Promise<AppSecretOwnership> {
   const { appId, appSecret, accessToken } = args
   const params = new URLSearchParams({ input_token: accessToken })
-  const response = await fetch(`${META_API_BASE}/debug_token?${params}`, {
+  const response = await fetch(`${apiBaseFor(accessToken)}/debug_token?${params}`, {
     headers: { Authorization: `Bearer ${appId}|${appSecret}` },
     signal: AbortSignal.timeout(APP_SECRET_CHECK_TIMEOUT_MS),
   })
@@ -199,8 +204,8 @@ export async function getPhoneNumberHealth(
   const { phoneNumberId, accessToken } = args
   const headers = { Authorization: `Bearer ${accessToken}` }
   const [response, limitResponse] = await Promise.all([
-    fetch(`${META_API_BASE}/${phoneNumberId}?fields=id,display_phone_number,quality_rating`, { headers }),
-    fetch(`${META_API_BASE}/${phoneNumberId}?fields=whatsapp_business_manager_messaging_limit`, { headers }).catch(
+    fetch(`${apiBaseFor(accessToken)}/${phoneNumberId}?fields=id,display_phone_number,quality_rating`, { headers }),
+    fetch(`${apiBaseFor(accessToken)}/${phoneNumberId}?fields=whatsapp_business_manager_messaging_limit`, { headers }).catch(
       () => null
     ),
   ])
@@ -279,7 +284,7 @@ export async function registerPhoneNumber(
   args: RegisterPhoneNumberArgs
 ): Promise<RegisterPhoneNumberResult> {
   const { phoneNumberId, accessToken, pin } = args
-  const url = `${META_API_BASE}/${phoneNumberId}/register`
+  const url = `${apiBaseFor(accessToken)}/${phoneNumberId}/register`
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -317,7 +322,7 @@ export async function subscribeWabaToApp(
   args: SubscribeWabaToAppArgs
 ): Promise<void> {
   const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`
+  const url = `${apiBaseFor(accessToken)}/${wabaId}/subscribed_apps`
   const response = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -354,7 +359,7 @@ export async function listWabaPhoneNumbers(
   const { wabaId, accessToken } = args
   const out: WabaPhoneNumber[] = []
   let url: string | undefined =
-    `${META_API_BASE}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name&limit=100`
+    `${apiBaseFor(accessToken)}/${wabaId}/phone_numbers?fields=id,display_phone_number,verified_name&limit=100`
   for (let page = 0; url && page < 5; page++) {
     const response = await fetch(url, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -394,7 +399,7 @@ export async function getSubscribedApps(
   args: GetSubscribedAppsArgs
 ): Promise<SubscribedApp[]> {
   const { wabaId, accessToken } = args
-  const url = `${META_API_BASE}/${wabaId}/subscribed_apps`
+  const url = `${apiBaseFor(accessToken)}/${wabaId}/subscribed_apps`
   const response = await fetch(url, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
@@ -433,7 +438,7 @@ async function postToMessagesEndpoint(
   accessToken: string,
   body: Record<string, unknown>,
 ): Promise<Response> {
-  const url = `${META_API_BASE}/${phoneNumberId}/messages`
+  const url = `${apiBaseFor(accessToken)}/${phoneNumberId}/messages`
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -700,6 +705,9 @@ export async function uploadResumableMedia(
   args: UploadResumableMediaArgs,
 ): Promise<{ handle: string }> {
   const { appId, accessToken, fileName, mimeType, bytes } = args
+  if (isDualhookKey(accessToken)) {
+    throw new Error('Con Dualhook, las plantillas con imagen, video o archivo se crean desde WhatsApp Manager.')
+  }
 
   // Step 1 — open an upload session.
   const startParams = new URLSearchParams({
@@ -709,7 +717,7 @@ export async function uploadResumableMedia(
     access_token: accessToken,
   })
   const startRes = await fetch(
-    `${META_API_BASE}/${appId}/uploads?${startParams.toString()}`,
+    `${apiBaseFor(accessToken)}/${appId}/uploads?${startParams.toString()}`,
     { method: 'POST' },
   )
   if (!startRes.ok) {
@@ -722,7 +730,7 @@ export async function uploadResumableMedia(
 
   // Step 2 — upload the bytes. Note the `OAuth` auth scheme (not Bearer)
   // and the file_offset header, both required by this endpoint.
-  const uploadRes = await fetch(`${META_API_BASE}/${startData.id}`, {
+  const uploadRes = await fetch(`${apiBaseFor(accessToken)}/${startData.id}`, {
     method: 'POST',
     headers: {
       Authorization: `OAuth ${accessToken}`,
@@ -777,7 +785,7 @@ export async function submitMessageTemplate(
   args: SubmitMessageTemplateArgs
 ): Promise<SubmitMessageTemplateResult> {
   const { wabaId, accessToken, payload } = args
-  const url = `${META_API_BASE}/${wabaId}/message_templates`
+  const url = `${apiBaseFor(accessToken)}/${wabaId}/message_templates`
   const response = await fetch(url, {
     method: 'POST',
     headers: {
@@ -830,7 +838,7 @@ export async function editMessageTemplate(
   const { metaTemplateId, accessToken, components, category } = args
   const body: Record<string, unknown> = { components }
   if (category) body.category = category
-  const response = await fetch(`${META_API_BASE}/${metaTemplateId}`, {
+  const response = await fetch(`${apiBaseFor(accessToken)}/${metaTemplateId}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -868,7 +876,7 @@ export async function deleteMessageTemplate(
   const { wabaId, accessToken, name, metaTemplateId } = args
   const params = new URLSearchParams({ name })
   if (metaTemplateId) params.set('hsm_id', metaTemplateId)
-  const url = `${META_API_BASE}/${wabaId}/message_templates?${params.toString()}`
+  const url = `${apiBaseFor(accessToken)}/${wabaId}/message_templates?${params.toString()}`
   const response = await fetch(url, {
     method: 'DELETE',
     headers: { Authorization: `Bearer ${accessToken}` },
@@ -1231,7 +1239,7 @@ export async function getMediaUrl(
 ): Promise<{ url: string; mimeType: string; fileSize: number | null }> {
   const { mediaId, accessToken } = args
   if (!isMetaMediaId(mediaId)) throw new Error('Invalid Meta media id')
-  const response = await fetch(`${META_API_BASE}/${mediaId}`, {
+  const response = await fetch(`${apiBaseFor(accessToken)}/${mediaId}`, {
     headers: { Authorization: `Bearer ${accessToken}` },
   })
   if (!response.ok) {
@@ -1298,15 +1306,25 @@ async function readBodyCapped(response: Response, maxBytes: number): Promise<Buf
   return Buffer.concat(chunks, total)
 }
 
+function parseMediaUrl(raw: string, accessToken: string, base?: string): URL {
+  if (isDualhookKey(accessToken) && URL.canParse(raw, base)) {
+    const url = new URL(raw, base)
+    if (isDualhookUrl(url)) return url
+  }
+  return parseMetaMediaUrl(raw, base)
+}
+
 async function fetchMetaMedia(
   downloadUrl: string,
   accessToken: string,
   signal: AbortSignal,
 ): Promise<Response> {
-  let url = parseMetaMediaUrl(downloadUrl)
+  let url = parseMediaUrl(downloadUrl, accessToken)
   for (let redirects = 0; ; redirects++) {
+    // A Dualhook key only ever travels to Dualhook, never to a redirect target.
+    const sendKey = !isDualhookKey(accessToken) || isDualhookUrl(url)
     const response = await fetch(url, {
-      headers: { Authorization: `Bearer ${accessToken}` },
+      headers: sendKey ? { Authorization: `Bearer ${accessToken}` } : {},
       redirect: 'manual',
       signal,
     })
@@ -1316,7 +1334,7 @@ async function fetchMetaMedia(
       if (!location || redirects >= META_MEDIA_MAX_REDIRECTS) {
         throw new Error('Media download redirect could not be followed')
       }
-      url = parseMetaMediaUrl(location, url.toString())
+      url = parseMediaUrl(location, accessToken, url.toString())
       continue
     }
     if (!response.ok) {

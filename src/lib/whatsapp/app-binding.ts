@@ -2,6 +2,7 @@ import crypto from 'node:crypto'
 import type { SupabaseClient } from '@supabase/supabase-js'
 import { decrypt } from './encryption'
 import { checkAppSecretOwnsToken } from './meta-api'
+import { isDualhookKey } from './dualhook'
 import type { WebhookSigner } from './webhook-signature'
 
 export interface AppBindingConfig {
@@ -53,7 +54,9 @@ export async function isSignedByAccountApp(
   config: AppBindingConfig,
   signer: WebhookSigner,
 ): Promise<boolean> {
-  if (!signer.hasOtherApps) return true
+  const viaDualhook = signer.dualhookAccountId !== undefined
+  if (viaDualhook && signer.dualhookAccountId !== config.account_id) return false
+  if (!viaDualhook && !signer.hasOtherApps) return true
 
   let accessToken: string
   try {
@@ -63,6 +66,10 @@ export async function isSignedByAccountApp(
       `[webhook] delivery for account ${config.account_id} ignored: its access token cannot be decrypted, so the signing app cannot be checked`,
     )
     return false
+  }
+
+  if (viaDualhook || isDualhookKey(accessToken)) {
+    return viaDualhook && isDualhookKey(accessToken)
   }
 
   const binding = bindingFor(signer.secret, accessToken)

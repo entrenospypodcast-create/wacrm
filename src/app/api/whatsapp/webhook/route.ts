@@ -22,6 +22,7 @@ import {
   verifyTokenMatches,
   type WebhookSigner,
 } from '@/lib/whatsapp/webhook-signature'
+import { dualhookAccount, dualhookSigner, dualhookVerifies } from '@/lib/whatsapp/dualhook'
 import { isSignedByAccountApp } from '@/lib/whatsapp/app-binding'
 import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
@@ -195,6 +196,13 @@ export async function GET(request: Request) {
       )
     }
 
+    // La dirección secreta de Dualhook trae su propia clave: el número se
+    // conecta allá antes de que exista la configuración acá.
+    const viaDualhook = dualhookAccount(request.url)
+    if (viaDualhook && dualhookVerifies(viaDualhook, verifyToken)) {
+      return new Response(challenge, { status: 200, headers: { 'Content-Type': 'text/plain' } })
+    }
+
     // Fetch all whatsapp configs to check verify tokens
     const { data: configs, error: configError } = await supabaseAdmin()
       .from('whatsapp_config')
@@ -273,7 +281,7 @@ export async function POST(request: Request) {
   }
   const signature = request.headers.get('x-hub-signature-256')
 
-  const signer = verifyMetaWebhookSignature(rawBody, signature)
+  const signer = dualhookSigner(request.url) ?? verifyMetaWebhookSignature(rawBody, signature)
   if (!signer) {
     // 401 (not 200) — we want Meta's delivery dashboard to show failures
     // loudly if a misconfiguration causes signatures to stop matching,

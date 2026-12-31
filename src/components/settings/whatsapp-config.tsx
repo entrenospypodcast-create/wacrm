@@ -138,6 +138,8 @@ export function WhatsAppConfig() {
   const [registrationProbe, setRegistrationProbe] =
     useState<RegistrationProbe | null>(null);
 
+  const [dualhook, setDualhook] = useState<{ url: string; verifyToken: string } | null>(null);
+
   const webhookUrl =
     typeof window !== 'undefined'
       ? `${window.location.origin}/api/whatsapp/webhook`
@@ -486,6 +488,17 @@ export function WhatsAppConfig() {
       toast.error(t('resetFailed'));
     } finally {
       setResetting(false);
+    }
+  }
+
+  async function handleShowDualhook() {
+    try {
+      const res = await fetch('/api/whatsapp/config/dualhook');
+      if (!res.ok) throw new Error(String(res.status));
+      const data = (await res.json()) as { path: string; verifyToken: string };
+      setDualhook({ url: `${window.location.origin}${data.path}`, verifyToken: data.verifyToken });
+    } catch {
+      toast.error(t('dualhookFailed'));
     }
   }
 
@@ -882,6 +895,55 @@ export function WhatsAppConfig() {
             </div>
           </CardContent>
         </Card>
+
+        {canEditSettings && (
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-foreground">{t('dualhookTitle')}</CardTitle>
+              <CardDescription className="text-muted-foreground">{t('dualhookDesc')}</CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {!dualhook ? (
+                <Button
+                  variant="outline"
+                  onClick={handleShowDualhook}
+                  className="border-border text-foreground hover:bg-muted"
+                >
+                  {t('dualhookShow')}
+                </Button>
+              ) : (
+                [
+                  [t('webhookUrl'), dualhook.url],
+                  [t('webhookVerifyToken'), dualhook.verifyToken],
+                ].map(([label, value]) => (
+                  <div key={label} className="space-y-2">
+                    <Label className="text-muted-foreground">{label}</Label>
+                    <div className="flex gap-2">
+                      <Input
+                        readOnly
+                        value={value}
+                        aria-label={label}
+                        className="bg-muted border-border text-muted-foreground font-mono text-sm"
+                      />
+                      <Button
+                        variant="outline"
+                        size="icon"
+                        title={label}
+                        onClick={async () => {
+                          await navigator.clipboard.writeText(value);
+                          toast.success(t('dualhookCopied'));
+                        }}
+                        className="shrink-0 border-border text-muted-foreground hover:text-foreground hover:bg-muted"
+                      >
+                        <Copy className="size-4" />
+                      </Button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+        )}
 
         {/* Attachment retention. Only meaningful once a number is
             connected, since it governs what the webhook does with

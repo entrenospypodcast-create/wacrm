@@ -1,3 +1,4 @@
+import { isDualhookKey } from '@/lib/whatsapp/dualhook'
 import { NextResponse } from 'next/server'
 import { createClient as createAdminClient } from '@supabase/supabase-js'
 import {
@@ -182,7 +183,7 @@ export async function GET() {
       app_id_match: boolean | null
       error?: string
     } = { checked: false, subscribed: null, app_id_match: null }
-    if (config.waba_id) {
+    if (config.waba_id && !isDualhookKey(accessToken)) {
       try {
         const subs = await getSubscribedApps({ wabaId: config.waba_id, accessToken })
         const state = appSubscriptionState(subs, process.env.META_APP_ID)
@@ -269,6 +270,9 @@ export async function POST(request: Request) {
         { status: 400 }
       )
     }
+    // Dualhook ya dejó el número conectado y suscripto. Registrarlo de nuevo
+    // lo sacaría del celular, así que con su clave ese paso no existe.
+    const viaDualhook = isDualhookKey(access_token)
     const metaCtx: MetaErrorContext = { phoneNumberId: phone_number_id, wabaId: waba_id || null }
 
     if (pin !== undefined && pin !== null && pin !== '') {
@@ -327,7 +331,7 @@ export async function POST(request: Request) {
     // user typed. A foreign-but-valid WABA ID used to save fine and
     // subscribe the *wrong* account, surfacing days later as a webhook
     // that never fires. Failing here names the mismatch instead.
-    if (waba_id) {
+    if (waba_id && !viaDualhook) {
       let wabaNumbers
       try {
         wabaNumbers = await listWabaPhoneNumbers({
@@ -408,7 +412,8 @@ export async function POST(request: Request) {
     // is not a failure, just an incomplete-but-valid save.
     let registrationSkipped = false
 
-    const needsRegistration = !sameNumber || (typeof pin === 'string' && pin.length > 0)
+    if (viaDualhook) registeredAt ??= new Date().toISOString()
+    const needsRegistration = !viaDualhook && (!sameNumber || (typeof pin === 'string' && pin.length > 0))
     if (needsRegistration) {
       if (!pin) {
         // No PIN provided. Meta TEST numbers (Developer Console) are
@@ -454,7 +459,7 @@ export async function POST(request: Request) {
     // has been written yet, so the user just fixes the cause and saves
     // again.
     let subscribedAppsAt: string | null = null
-    if (waba_id) {
+    if (waba_id && !viaDualhook) {
       try {
         await subscribeWabaToApp({
           wabaId: waba_id,

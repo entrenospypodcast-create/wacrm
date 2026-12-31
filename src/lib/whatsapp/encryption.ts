@@ -100,6 +100,13 @@ function activeKeyring(): Keyring {
   return cachedKeyring.keyring
 }
 
+/** Stable per-purpose secret derived from the oldest configured key, so adding a key does not change it. */
+export function deriveSecret(purpose: string): string {
+  const { keys } = activeKeyring()
+  const key = keys.get(Math.min(...keys.keys()))!
+  return crypto.createHmac('sha256', key).update(purpose).digest('base64url')
+}
+
 function keyFor(keyring: Keyring, id: number): Buffer {
   const key = keyring.keys.get(id)
   if (!key) {

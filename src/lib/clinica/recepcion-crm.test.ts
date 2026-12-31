@@ -9,6 +9,7 @@ vi.mock("@/lib/flows/admin-client", async () => {
 });
 vi.mock("@/lib/flows/meta-send", () => ({
   engineSendText: async (a: { contactId: string; text: string }) => (h.enviados.push({ a: a.contactId, t: a.text }), { whatsapp_message_id: "t" }),
+  engineSendInteractiveList: async (a: { contactId: string; bodyText: string; sections: { rows: { title: string }[] }[] }) => (h.enviados.push({ a: a.contactId, t: `${a.bodyText} [lista: ${a.sections[0].rows.map((x) => x.title)}]` }), { whatsapp_message_id: "l" }),
   engineSendInteractiveButtons: async (a: { contactId: string; bodyText: string }) => (h.enviados.push({ a: a.contactId, t: a.bodyText }), { whatsapp_message_id: "b" }),
 }));
 import { supabaseAdmin } from "@/lib/flows/admin-client";
@@ -19,6 +20,7 @@ let n = 0;
 let reservas: Fila[];
 let esperas: { minutos: number }[];
 let relojCaido: boolean;
+let horas: string[];
 const mandar = (texto: string, contacto = "c1", extra: Fila = {}) =>
   atenderPorReglas({ accountId: "a", contactId: contacto, conversationId: `v-${contacto}`, texto, tipo: "text", metaMessageId: `m${n++}`, ...extra }, ahora);
 const ultimo = () => h.enviados.at(-1)?.t ?? "";
@@ -27,7 +29,7 @@ const etiquetas = (c = "c1") => h.tables.contact_tags.filter((x) => x.contact_id
 
 beforeEach(() => {
   ahora = new Date("2027-01-04T13:00:00Z"); // lunes, 10:00 en Paraguay
-  h.enviados = []; reservas = []; esperas = []; relojCaido = false; h.db = null;
+  h.enviados = []; reservas = []; esperas = []; horas = ["09:00", "15:00"]; relojCaido = false; h.db = null;
   h.tables = {
     flows: [{ id: "f", account_id: "a", user_id: "u", status: "active", trigger_config: { recepcion: true } }],
     flow_runs: [], flow_run_events: [], messages: [], tags: [], contact_tags: [], custom_fields: [], contact_custom_values: [], notifications: [], ai_knowledge_documents: [],
@@ -40,7 +42,7 @@ beforeEach(() => {
     const url = String(destino);
     if (url.includes("esperar-recepcion")) { if (relojCaido) return new Response("", { status: 500 }); esperas.push(JSON.parse(o.body)); return new Response(null, { status: 202 }); }
     if (url.endsWith("bot_reservar")) { reservas.push(JSON.parse(o.body)); return Response.json("ok"); }
-    if (url.endsWith("bot_horas_libres")) return Response.json(["09:00", "15:00"].map((hora) => ({ fecha: "2027-01-08", hora })));
+    if (url.endsWith("bot_horas_libres")) return Response.json(horas.map((hora) => ({ fecha: "2027-01-08", hora })));
     return new Response("", { status: 404 }); // cambios de turno todavía sin instalar
   });
 });
@@ -62,6 +64,14 @@ it("reserva, avisa a recepción y completa la ficha, sin mezclar pacientes", asy
   expect(campos).toMatchObject({ "Nombre del paciente": "Ana Prueba", "Turno por WhatsApp": "Viernes 8 de enero, 09:00" });
   await mandar("¿dónde queda?"); // después de reservar sigue atendiendo
   expect(ultimo()).toContain("Mcal. Estigarribia");
+});
+it("con más de tres horas libres manda una lista para tocar", async () => {
+  horas = ["08:00", "08:30", "09:00", "09:30", "10:00"];
+  await mandar("turno para limpieza el viernes");
+  expect(ultimo()).toContain("[lista: 08:00,08:30,09:00,09:30,10:00]");
+  await mandar("09:30");
+  await mandar("Ana Prueba");
+  expect(reservas[0]).toMatchObject({ p_hora: "09:30" });
 });
 it("no contesta dos veces el mismo mensaje", async () => {
   await mandar("Hola", "c1", { metaMessageId: "igual" });

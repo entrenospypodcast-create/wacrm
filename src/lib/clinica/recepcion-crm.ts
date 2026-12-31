@@ -1,4 +1,4 @@
-import { engineSendInteractiveButtons, engineSendText } from "@/lib/flows/meta-send";
+import { engineSendInteractiveButtons, engineSendInteractiveList, engineSendText } from "@/lib/flows/meta-send";
 import { supabaseAdmin } from "@/lib/flows/admin-client";
 import type { DispatchInboundResult } from "@/lib/flows/types";
 import { cancelarTurno, horasLibres, reprogramarTurno, reservarTurno, turnosDe } from "./agenda";
@@ -248,7 +248,9 @@ export async function atenderPorReglas(e: Entrada, ahora = new Date()): Promise<
       await db.from("flow_run_events").insert({ flow_run_id: id, event_type: "reply_received", node_key: r.estado.paso, payload: { meta_message_id: e.metaMessageId, intencion: i } });
       const destino = { accountId: e.accountId, userId: flujo.user_id, conversationId: e.conversationId, contactId: e.contactId };
       for (const { texto, botones } of r.respuestas) {
-        if (botones) await engineSendInteractiveButtons({ ...destino, bodyText: texto, buttons: botones.map((title, n) => ({ id: `rec:${n}`, title })) });
+        // WhatsApp admite hasta tres botones; con más opciones va una lista para tocar.
+        if (botones && botones.length > 3) await engineSendInteractiveList({ ...destino, bodyText: texto, buttonLabel: "Ver horarios", sections: [{ rows: botones.map((title, n) => ({ id: `rec:${n}`, title })) }] });
+        else if (botones) await engineSendInteractiveButtons({ ...destino, bodyText: texto, buttons: botones.map((title, n) => ({ id: `rec:${n}`, title })) });
         else await engineSendText({ ...destino, text: texto });
       }
       const interes = r.estado.interes ?? previo?.interes;

@@ -101,12 +101,9 @@ export const enProcesoDeTurno = (e: Estado) => PASOS_DE_TURNO.includes(e.paso);
 const enFranja = (hora: string, f?: Franja) => !f || f === "cualquiera" || (f === "manana") === hora < "12:00";
 const cuando = (t: HoraLibre) => `${fechaLegible(t.fecha)}, ${t.hora}`;
 const lista = (horas: string[]) => horas.map((h) => `• ${h}`).join("\n");
-const minutos = (h: string) => Number(h.slice(0, 2)) * 60 + Number(h.slice(3));
 
-/** Hasta tres, repartidas: la primera, una del medio y la última. */
-function repartir<T>(xs: T[]): T[] {
-  return xs.length <= 3 ? xs : [xs[0], xs[Math.floor((xs.length - 1) / 2)], xs[xs.length - 1]];
-}
+/** WhatsApp admite hasta diez opciones por lista: si hay más horas, siguen en otro mensaje. */
+const MAX_LISTA = 10;
 
 function elegirPorOrden(texto: string, horas: string[] = []): string | null {
   const t = texto.toLowerCase();
@@ -228,15 +225,17 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     if (!e.hora) {
       if (!e.franja && !e.pedida && hayManana && hayTarde && delDia.length > 3) {
         e.paso = "franja";
-        preguntar();
+        const horas = (f: Franja) => delDia.filter((h) => enFranja(h, f)).join(", ");
+        decir(`${variar("¡Genial! 😊 ", "¡Dale! ")}Para el ${fechaLegible(e.fecha).toLowerCase()} tenemos libres estos horarios:\n\n☀️ Por la mañana: ${horas("manana")}\n\n🌙 Por la tarde: ${horas("tarde")}\n\nEscribime la hora que te quede mejor, o decime si preferís por la mañana o por la tarde.`, [MANANA, TARDE]);
         return r;
       }
       let aviso = "";
       let candidatas = delDia;
       if (e.pedida) {
         aviso = `A las ${e.pedida} no tengo lugar. `;
-        const m = minutos(e.pedida);
-        candidatas = [...delDia].sort((a, b) => Math.abs(minutos(a) - m) - Math.abs(minutos(b) - m)).slice(0, 3).sort();
+        const mitad: Franja = e.pedida < "12:00" ? "manana" : "tarde";
+        candidatas = delDia.filter((h) => enFranja(h, mitad));
+        if (candidatas.length === 0) candidatas = delDia;
         delete e.pedida;
       } else {
         candidatas = delDia.filter((h) => enFranja(h, e.franja));
@@ -244,7 +243,8 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
           aviso = `Para ese día ya no me queda lugar ${e.franja === "tarde" ? "a la tarde" : "a la mañana"}. `;
           candidatas = delDia;
         }
-        const nuevas = candidatas.filter((h) => !e.vistas?.includes(h));
+        let nuevas = candidatas.filter((h) => !e.vistas?.includes(h));
+        if (nuevas.length === 0) nuevas = delDia.filter((h) => !e.vistas?.includes(h));
         if (nuevas.length === 0) {
           e.paso = "dia";
           delete e.fecha;
@@ -253,12 +253,13 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
           decir("Esos eran todos los horarios libres de ese día. ¿Querés que miremos otro día?");
           return r;
         }
-        candidatas = repartir(nuevas);
+        candidatas = nuevas;
       }
       e.vistas = [...(e.vistas ?? []), ...candidatas];
       e.ofrecidas = candidatas;
       e.paso = "hora";
-      decir(`${aviso || variar("¡Genial! 😊 ", "¡Dale! ")}Para el ${fechaLegible(e.fecha).toLowerCase()} ${candidatas.length === 1 ? "tengo este horario" : "tenemos estas opciones"}:\n\n${lista(candidatas)}\n\n${candidatas.length === 1 ? "¿Te sirve?" : "¿Cuál te queda mejor?"}`, candidatas);
+      decir(`${aviso || variar("¡Genial! 😊 ", "¡Dale! ")}Para el ${fechaLegible(e.fecha).toLowerCase()} ${candidatas.length === 1 ? "tengo este horario" : "tenemos libres estos horarios"}:\n\n${lista(candidatas)}\n\n${candidatas.length === 1 ? "¿Te sirve?" : "¿Cuál te queda mejor?"}`, candidatas.slice(0, MAX_LISTA));
+      for (let n = MAX_LISTA; n < candidatas.length; n += MAX_LISTA) decir(`Para elegir desde las ${candidatas[n]}, tocá acá:`, candidatas.slice(n, n + MAX_LISTA));
       return r;
     }
     if (e.accion === "reprogramar") return cambiar();

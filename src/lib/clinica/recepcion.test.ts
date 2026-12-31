@@ -35,7 +35,7 @@ async function decir(...textos: string[]) {
     e = r.derivar ? { paso: "libre", saludado: true, nombre: r.estado.nombre } : JSON.parse(JSON.stringify(r.estado));
     for (const x of r.respuestas) {
       expect(x.texto.length).toBeLessThanOrEqual(1024);
-      expect(x.botones?.length ?? 1).toBeLessThanOrEqual(3);
+      expect(x.botones?.length ?? 1).toBeLessThanOrEqual(x.botones?.every((b) => /^\d\d:\d\d$/.test(b)) ? 10 : 3);
       expect(new Set(x.botones).size).toBe(x.botones?.length ?? 0);
       for (const b of x.botones ?? []) expect(b.length, b).toBeLessThanOrEqual(20);
     }
@@ -48,9 +48,9 @@ describe("pedir un turno", () => {
     expect(await decir("Hola")).toContain("Bienvenido/a a Clínica Odontológica San Fernando");
     expect(await decir("quiero un turno")).toMatch(/tratamiento/);
     expect(await decir("consulta general")).toMatch(/día/);
-    expect(await decir("el viernes")).toMatch(/mañana o/);
+    expect(await decir("el viernes")).toMatch(/mañana: 08:00, 09:00, 09:30, 11:30[\s\S]*tarde: 14:00, 15:00, 15:30, 18:00[\s\S]*mañana o/);
     expect(await decir("a la mañana")).toContain("08:00");
-    expect(r.respuestas[0].botones).toEqual(["08:00", "09:00", "11:30"]);
+    expect(r.respuestas[0].botones).toEqual(["08:00", "09:00", "09:30", "11:30"]);
     expect(await decir("a las 9")).toMatch(/nombre y apellido/);
     expect(await decir("soy yo")).toContain("nombre y apellido completos");
     expect(llamadas).toEqual([]);
@@ -108,14 +108,31 @@ describe("pedir un turno", () => {
   });
   it("ofrece otros horarios, otro día y lo más cercano", async () => {
     await decir("turno limpieza", "el viernes", "a la tarde");
-    expect(r.respuestas[0].botones).toEqual(["14:00", "15:00", "18:00"]);
+    expect(r.respuestas[0].botones).toEqual(["14:00", "15:00", "15:30", "18:00"]);
     await decir("no hay otros horarios?");
-    expect(r.respuestas[0].botones).toEqual(["15:30"]);
+    expect(r.respuestas[0].botones).toEqual(["08:00", "09:00", "09:30", "11:30"]);
+    expect(await decir("no hay otros horarios?")).toContain("Esos eran todos");
     expect(await decir("otro día")).toMatch(/día/);
     expect(await decir("el domingo")).toContain("Los domingos la clínica está cerrada");
     expect(await decir("el 30 de marzo")).toContain("puedo ver la agenda hasta");
     await decir("Sábado 9 ene", "tipo 10");
     expect(r.respuestas[0].texto).toContain("A las 10:00 no tengo lugar");
+    expect(r.respuestas[0].botones).toEqual(["08:00", "09:00", "09:30", "11:30"]);
+  });
+  it("muestra todas las horas libres del día, aunque no entren en una sola lista", async () => {
+    const todas = Array.from({ length: 22 }, (_, n) => `${String(8 + Math.floor(n / 2)).padStart(2, "0")}:${n % 2 ? "30" : "00"}`).filter((h) => h !== "09:30");
+    libres = todas.map((hora) => ({ fecha: "2027-01-08", hora }));
+    const t = await decir("turno limpieza el viernes");
+    for (const h of todas) expect(t).toContain(h);
+    expect(t).not.toContain("09:30");
+    await decir("Por la tarde");
+    expect(r.respuestas.map((x) => x.botones?.length)).toEqual([10, 4]);
+    expect(r.respuestas.flatMap((x) => x.botones)).toEqual(todas.filter((h) => h >= "12:00"));
+    await decir("18:30", "Ana Prueba");
+    expect(llamadas.at(-1)).toContain("18:30 Ana Prueba");
+    e = null;
+    await decir("turno limpieza el viernes", "17:00");
+    expect(e).toMatchObject({ paso: "nombre", hora: "17:00" });
   });
   it("si la hora se ocupó ofrece otra y no vuelve a pedir el nombre", async () => {
     await decir("turno limpieza el viernes a las 9");

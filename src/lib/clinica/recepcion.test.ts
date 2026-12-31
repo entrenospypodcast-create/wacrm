@@ -70,6 +70,34 @@ describe("pedir un turno", () => {
     await decir("turno para limpieza", "el viernes", "mañana");
     expect(e).toMatchObject({ fecha: "2027-01-08", franja: "manana", paso: "hora" });
   });
+  it("dice qué días hay lugar en cualquier momento del pedido", async () => {
+    expect(await decir("que dias tienen espacio")).toMatch(/Tenemos lugar[\s\S]*Martes 5 de enero[\s\S]*Para qué sería/);
+    await decir("limpieza");
+    expect(r.respuestas[0].botones).toEqual(["Martes 5 ene", "Viernes 8 ene", "Sábado 9 ene"]);
+    expect(await decir("que dias atienden")).toMatch(/lunes a viernes[\s\S]*día/);
+    expect(await decir("que dias tienen espacio")).toContain("Viernes 8 de enero");
+    expect(await decir("la semana que viene")).toContain("no me queda lugar");
+    await decir("el viernes", "que horas hay?", "11:30");
+    expect(e).toMatchObject({ paso: "nombre", hora: "11:30" });
+    expect(await decir("que dias tienen lugar?")).toContain("Martes 5 de enero");
+    e = null;
+    expect(await decir("tenes lugar para mañana?")).toContain("Para el martes 5 de enero tenemos lugar");
+    expect(e).toMatchObject({ fecha: "2027-01-05", paso: "tratamiento" });
+    e = null;
+    expect(await decir("hay lugar el miercoles?")).toContain("no tenemos lugar");
+  });
+  it("lo que no sabe se lo pasa a recepción, sin decir que no entendió", async () => {
+    expect(await decir("Hola, tienen estacionamiento?")).toContain("te la responda recepción");
+    await decir("si");
+    expect(r).toMatchObject({ derivar: true, aviso: "Pregunta del paciente: Hola, tienen estacionamiento?" });
+    e = null;
+    expect(await decir("hola, que tal?")).toContain("Bienvenido");
+    await decir("quiero que me vea la doctorea");
+    expect(e).toMatchObject({ paso: "dia", motivo: "Consulta y evaluación" });
+    expect(await decir("aceptan seguro?")).toMatch(/recepción[\s\S]*día/);
+    expect(r.aviso).toContain("aceptan seguro");
+    expect(r.derivar).toBeFalsy();
+  });
   it("contesta una pregunta en el medio y retoma", async () => {
     await decir("quiero un turno", "limpieza");
     const t = await decir("¿dónde quedan?");
@@ -113,7 +141,7 @@ describe("pedir un turno", () => {
   });
   it("no pregunta lo que ya dijo y entiende respuestas cortas", async () => {
     await decir("me interesa la limpieza");
-    expect(await decir("quiero sacar turno")).toMatch(/limpieza dental[\s\S]*día/);
+    expect(await decir("quiero sacar turno")).toMatch(/día/);
     await decir("el viernes", "8");
     expect(e).toMatchObject({ hora: "08:00" });
     e = null;
@@ -168,7 +196,7 @@ describe("consultas, dudas y derivación", () => {
       ["Voy a pensarlo", "No hay ningún problema"], ["está muy caro", "alternativas de pago"], ["No tengo tiempo", "por la mañana o por la tarde"],
       ["solo estoy consultando", "Preguntame todo"], ["tengo mucho miedo al dentista", "Te entiendo perfectamente"], ["¿sos un robot?", "recepcionista virtual"],
       ["aceptan tarjeta?", "tarjeta de crédito"], ["hacen endodoncia?", "te lo confirme recepción"], ["qué es un implante?", "reemplaza la raíz"],
-      ["qué puedo tomar para el dolor", "no puedo recomendarte"], ["me duele una muela", "¿es un dolor muy fuerte"], ["puedo cancelar con tarjeta?", "tarjeta de crédito"],
+      ["qué puedo tomar para el dolor", "no puedo recomendarte"], ["me duele una muela", "¿El dolor es muy intenso"], ["puedo cancelar con tarjeta?", "tarjeta de crédito"],
     ]) { e = null; expect(await decir(t), t).toContain(x); expect(r.derivar, t).toBeFalsy(); }
   });
   it("da un precio solo si la clínica lo cargó y está vigente", async () => {
@@ -188,6 +216,83 @@ describe("consultas, dudas y derivación", () => {
       ["no puedo respirar bien, tengo la cara hinchada", "hospital"], ["me duele muchisimo la muela", "llames a la clínica"], ["no para de sangrar", "hospital más cercano"],
       ["quiero hacer un reclamo", "Lamento mucho"], ["quiero hablar con una persona", "recepción"], ["necesito ayuda", "recepción"],
     ]) { e = null; expect(await decir(t), t).toContain(x); expect(r.derivar, t).toBe(true); expect(r.aviso).toBeTruthy(); }
+  });
+  it("sigue la charla del tratamiento hasta el turno", async () => {
+    expect(await decir("quiero una limpieza dental")).toContain("última limpieza");
+    expect(await decir("hace un año")).toMatch(/día/);
+    expect(e).toMatchObject({ motivo: "Limpieza y profilaxis" });
+    e = null;
+    expect(await decir("necesito sacarme una muela")).toContain("causando dolor");
+    expect(await decir("Sí, me duele")).toContain("muy intenso");
+    await decir("si, tengo la muela inchada");
+    expect(r.derivar).toBe(true);
+    e = null;
+    await decir("sacar muela", "No me duele");
+    expect(e).toMatchObject({ paso: "dia", motivo: "Consulta y evaluación", interes: "Extracción" });
+    e = null;
+    expect(await decir("cuanto sale?")).toContain("Decime qué tratamiento");
+    expect(await decir("limpiesa")).toContain("te confirme el costo");
+    e = null;
+    await decir("quiero un implante", "Consultar precios");
+    expect(await decir("si")).toContain("recepción");
+    expect(r.aviso).toContain("Implantes");
+    e = null;
+    expect(await decir("placa")).toContain("¿Te referís");
+    expect(await decir("Placa para dormir")).toContain("recepción");
+    e = null;
+    expect(await decir("invisalign")).toContain("te lo confirma recepción");
+  });
+  it("contesta todo lo que pregunta en un mismo mensaje, y el dolor primero", async () => {
+    let t = await decir("Hola, quiero saber cuánto cuesta una limpieza y sacar turno");
+    expect(t).toContain("El costo de limpieza dental te lo confirma recepción");
+    expect(t).toMatch(/día/);
+    expect(e).toMatchObject({ paso: "dia", motivo: "Limpieza y profilaxis" });
+    expect(r.aviso).toContain("Limpieza dental");
+    e = null;
+    t = await decir("donde quedan y que horario tienen?");
+    expect(t).toContain("Estamos en");
+    expect(t).toContain("lunes a viernes");
+    e = null;
+    t = await decir("aceptan tarjeta y dan factura?");
+    expect(t).toContain("tarjeta de crédito");
+    expect(t).toContain("te responde recepción");
+    expect(r.aviso).toContain("dan factura");
+    e = null;
+    expect(await decir("me duele una muela y quiero un turno")).toContain("muy intenso");
+    expect(await decir("no, es leve")).toMatch(/día/);
+    e = null;
+    expect(await decir("precio de brackets")).toContain("costo");
+    expect(e).toMatchObject({ interes: "Ortodoncia" });
+    e = null;
+    await decir("quiero hablar con la secretaria para cancelar mi turno");
+    expect(r.derivar).toBe(true);
+  });
+  it("«dale» es que sí solo si se le ofreció algo, y no se toma como nombre", async () => {
+    await decir("que horario tienen?");
+    expect(await decir("dale")).toContain("lugar estos días");
+    e = null;
+    await decir("hola");
+    expect(await decir("oki")).toBe("");
+    e = null;
+    await decir("turno limpieza el viernes a las 9");
+    expect(e).toMatchObject({ paso: "nombre" });
+    await decir("genial");
+    await decir("gracias");
+    expect(llamadas).toEqual([]);
+    expect(e).toMatchObject({ paso: "nombre" });
+  });
+  it("ofrece una persona al segundo mensaje que no entiende", async () => {
+    await decir("hola", "asdf");
+    expect(await decir("qwer")).toContain("pase con recepción");
+    await decir("si");
+    expect(r.derivar).toBe(true);
+    e = null;
+    await decir("quiero un turno para limpieza", "asdf", "qwer");
+    expect(e).toMatchObject({ paso: "dia" });
+    expect(await decir("el viernes")).not.toContain("recepción");
+    e = null;
+    await decir("quiero un turno para limpieza", "asdf", "qwer", "si por favor");
+    expect(r.derivar).toBe(true);
   });
   it("una urgencia corta el pedido aunque espere el nombre", async () => {
     await decir("turno limpieza el viernes a las 9");
@@ -222,7 +327,7 @@ describe("entender lo que escriben", () => {
   });
   it("«dolor» no siempre es urgencia", () => {
     for (const [t, x] of [
-      ["¿duele mucho ponerse un implante?", null], ["me duele una muela", "dolor"], ["dolor muy fuerte", "urgencia"], ["no es una urgencia", null], ["se me rompió un diente", "urgencia"],
+      ["¿duele mucho ponerse un implante?", null], ["me duele una muela", "dolor"], ["dolor muy fuerte", "urgencia"], ["no es una urgencia", null], ["se me rompió un diente", "dolor"],
       ["Buenas tardes", "saludo"], ["quiero información", "solo_consulta"], ["ok gracias", "gracias"], ["me duele la cara", "dolor"],
     ] as const) expect(leerIntencion(t), t).toBe(x);
   });

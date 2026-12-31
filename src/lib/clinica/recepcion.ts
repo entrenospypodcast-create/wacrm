@@ -1,7 +1,7 @@
 import { fechaLegible, type HoraLibre, type ResultadoReserva } from "./agenda";
-import { CONSULTA, leerTratamiento, porAveriguar, precioDe, type Catalogo } from "./catalogo";
+import { CONSULTA, leerPregunta, leerTratamiento, porAveriguar, precioDe, type Catalogo } from "./catalogo";
 import {
-  afirma, diaSemana, leerDia, leerFranja, leerHora, leerIntencion, niega, pideOtras, quiereHacerse,
+  afirma, corregir, diasDeLaSemana, diaSemana, esPregunta, nombraSemana, leerDia, leerFranja, leerHora, leDuele, leerIntencion, niega, partes, pideOtras, quiereHacerse, saludaYPregunta,
   type Franja, type Intencion,
 } from "./entender";
 import { TELEFONO_CLINICA } from "./instrucciones";
@@ -15,7 +15,9 @@ import { leerNombre } from "./nombre";
  */
 export type Paso =
   | "libre" | "tratamiento" | "dia" | "franja" | "hora" | "mismo" | "nombre"
-  | "cual_turno" | "confirma_cancelar" | "datos_turno" | "ofrece_recepcion" | "dolor";
+  | "cual_turno" | "confirma_cancelar" | "datos_turno" | "ofrece_recepcion" | "dolor"
+  /** Se le preguntó de qué tratamiento quiere el precio, o un detalle del que nombró. */
+  | "precio_de" | "charla";
 
 export interface Turno extends HoraLibre { tratamiento: string; confirmado?: boolean }
 
@@ -31,8 +33,14 @@ export interface Estado {
   pedida?: string;
   hora?: string;
   vistas?: string[];
+  /** Los próximos días con lugar, para ofrecerlos al preguntar el día. */
+  dias?: string[];
+  /** Pregunta que el bot no supo contestar y se ofreció pasar a recepción. */
+  consulta?: string;
   /** Las últimas horas ofrecidas, para «la primera» o «la última». */
   ofrecidas?: string[];
+  /** Se acaba de ofrecer un turno: un «dale» es que sí. */
+  ofrecio?: boolean;
   nombre?: string;
   /** El nombre se dio o confirmó en este mismo pedido. */
   nombreListo?: boolean;
@@ -79,9 +87,14 @@ const PEDIR = "Pedir un turno";
 const RECEPCION = "Hablar con recepción";
 const MANANA = "Por la mañana";
 const TARDE = "Por la tarde";
+const OPCIONES_DOLOR = ["Es muy intenso", "Hinchazón o sangrado", PEDIR];
+/** Preguntas que, sin respuesta cargada, van a recepción aunque nombren otra cosa. */
+const SIEMPRE_RECEPCION = ["Promociones", "Duración", "Profesionales", "Recordatorios"];
+/** Lo que se puede contestar junto con otra cosa del mismo mensaje. */
+const JUNTABLES: Intencion[] = ["pagos", "precio", "horarios", "ubicacion", "profesional", "telefono"];
 const PASOS_DE_TURNO: Paso[] = ["tratamiento", "dia", "franja", "hora", "mismo", "nombre"];
 /** Se responden sin perder la pregunta que estaba pendiente. */
-const INFORMATIVAS: Intencion[] = ["pagos", "miedo", "caro", "precio", "horarios", "ubicacion", "tratamientos", "medicacion", "robot", "solo_consulta"];
+const INFORMATIVAS: Intencion[] = ["pagos", "miedo", "caro", "precio", "horarios", "ubicacion", "tratamientos", "medicacion", "robot", "solo_consulta", "profesional", "telefono", "frecuente"];
 
 export const enProcesoDeTurno = (e: Estado) => PASOS_DE_TURNO.includes(e.paso);
 const enFranja = (hora: string, f?: Franja) => !f || f === "cualquiera" || (f === "manana") === hora < "12:00";
@@ -108,12 +121,15 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   e.saludado = true;
   e.n = (e.n ?? 0) + 1;
   delete e.seguimiento;
+  const ofrecido = e.ofrecio;
+  delete e.ofrecio;
   const r: Resultado = { estado: e, respuestas: [] };
   const variar = (...xs: string[]) => xs[(e.n! - 1) % xs.length];
   const decir = (t: string, botones?: string[]) => void r.respuestas.push(botones ? { texto: t, botones } : { texto: t });
+  const avisar = (t: string) => void (r.aviso = r.aviso ? `${r.aviso} ${t}` : t);
   const nombrePila = () => (e.nombre ? `, ${e.nombre.split(" ")[0]}` : "");
   const limpiarTurno = () => {
-    for (const k of ["accion", "interes", "motivo", "fecha", "franja", "pedida", "hora", "vistas", "ofrecidas", "nombreListo", "turnos", "turno"] as const) delete e[k];
+    for (const k of ["accion", "interes", "motivo", "fecha", "franja", "pedida", "hora", "vistas", "dias", "consulta", "ofrecidas", "nombreListo", "turnos", "turno"] as const) delete e[k];
     e.paso = "libre";
   };
   const derivar = (aviso: string, estadoCrm: EstadoCrm = "Derivado a recepción") => {
@@ -131,9 +147,9 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   const preguntar = () => {
     switch (e.paso) {
       case "tratamiento":
-        return decir(variar("¡Claro que sí! 😊 ¿Para qué tipo de consulta o tratamiento necesitás un turno?", "¡Con mucho gusto! 😊 Contame, ¿para qué tratamiento o consulta es el turno?"), ["Consulta general", "Limpieza dental", "Control ortodoncia"]);
+        return decir(variar("¡Claro que sí! 😊 Con mucho gusto te ayudamos a coordinar tu turno. ¿Para qué consulta o tratamiento necesitás venir?", "¡Con mucho gusto! 😊 Contame, ¿para qué tratamiento o consulta es el turno?"), ["Consulta general", "Limpieza dental", "Control ortodoncia"]);
       case "dia":
-        return decir(variar("Perfecto. ¿Qué día te quedaría cómodo venir?", "¡Genial! ¿Qué día te vendría bien?"));
+        return decir(variar("Perfecto. ¿Qué día te quedaría cómodo venir?", "¡Genial! ¿Qué día te vendría bien?"), e.dias?.map((d) => fechaLegible(d, "corto")));
       case "franja":
         return decir(variar("¿Preferís venir por la mañana o por la tarde?", "¿Te queda mejor a la mañana o a la tarde?"), [MANANA, TARDE]);
       case "mismo":
@@ -141,12 +157,25 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       case "nombre":
         return decir(variar("¡Perfecto! ¿Me compartís tu nombre y apellido para registrar el turno?", "¡Buenísimo! ¿Me decís el nombre y apellido de quien se va a atender?"));
       case "dolor":
-        return decir("¿Es un dolor muy fuerte, o preferís que busquemos un turno?", ["Es muy fuerte", PEDIR]);
+        return decir("¿El dolor es muy intenso, o tenés hinchazón o sangrado?", OPCIONES_DOLOR);
       case "confirma_cancelar":
         return decir(`¿Querés que cancele el turno del ${cuando(e.turno!)}?`, ["Sí, cancelar", "No, dejarlo"]);
       case "ofrece_recepcion":
         return decir("¿Querés que te comunique con recepción?", ["Sí, por favor", "No, gracias"]);
     }
+  };
+
+  /** Vuelve a la pregunta pendiente después de contestar otra cosa, sin repetir la exclamación. */
+  const retomar = () => {
+    if (e.paso === "hora") return decir("Volviendo a tu turno: ¿cuál de los horarios te queda mejor?");
+    preguntar();
+    const ultima = r.respuestas.at(-1)!;
+    ultima.texto = ultima.texto.replace(/^(Perfecto\.|¡[^!]+!( 😊)?) /, "");
+  };
+  const mostrarDias = (dias: string[]) => {
+    const pedidos = diasDeLaSemana(texto, s.hoy, dias);
+    const lineas = (pedidos.length ? pedidos : dias).slice(0, 6).map((d) => `• ${fechaLegible(d)}`).join("\n");
+    decir(pedidos.length ? `¡Sí! 😊 Tenemos lugar estos días:\n\n${lineas}` : `Para esos días no me queda lugar. Lo más próximo es:\n\n${lineas}`);
   };
 
   const avanzar = async (): Promise<Resultado> => {
@@ -170,7 +199,12 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     }
     if (!e.fecha) {
       e.paso = "dia";
-      preguntar();
+      const deEsaSemana = diasDeLaSemana(texto, s.hoy, dias);
+      e.dias = (deEsaSemana.length ? deEsaSemana : dias).slice(0, 3);
+      if (leerIntencion(texto) === "disponibilidad" || nombraSemana(texto)) {
+        mostrarDias(dias);
+        decir("¿Cuál te queda mejor?", e.dias.map((d) => fechaLegible(d, "corto")));
+      } else preguntar();
       return r;
     }
     if (e.fecha === "cualquiera") e.fecha = dias[0];
@@ -296,7 +330,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       return r;
     }
     e.motivo = e.turno!.tratamiento;
-    decir(`Encontré tu turno del ${cuando(e.turno!)}. Lo mantengo hasta que elijas el nuevo.`);
+    decir(`¡Por supuesto! 😊 Podemos buscar otro horario que te quede mejor. Tu turno del ${cuando(e.turno!)} sigue guardado hasta que elijas el nuevo.`);
     return avanzar();
   };
 
@@ -312,7 +346,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     if (!turnos?.length) {
       e.paso = "datos_turno";
       e.accion = accion;
-      decir(`${turnos ? "No encuentro un turno sacado desde este número. " : "¡Claro! Te ayudo con eso. "}Para que recepción lo ubique, ¿me escribís el nombre del paciente y el día y la hora del turno?`);
+      decir(`${turnos ? "No encuentro un turno sacado desde este número. " : accion === "cancelar" ? "¡Claro! No hay problema. 😊 " : "¡Por supuesto! 😊 "}Para localizarlo y ayudarte, ¿me confirmás el nombre del paciente y el día y la hora del turno?`);
       return r;
     }
     if (!accion) {
@@ -332,18 +366,28 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   };
 
   // ---------- Consultas que no cambian nada ----------
-  const informar = (i: Intencion): void => {
-    const t = leerTratamiento(texto, s.catalogo);
-    if (t && t.agenda !== CONSULTA) e.interes = t.nombre;
+  const informar = (i: Intencion, dicho = texto): void => {
+    const t = leerTratamiento(dicho, s.catalogo);
+    if (t && t.agenda !== CONSULTA && !t.aclarar) e.interes = t.nombre;
     r.estadoCrm ??= enProcesoDeTurno(e) ? undefined : e.interes ? "Interesado" : "Consulta identificada";
     const ofrecer = enProcesoDeTurno(e) ? undefined : [PEDIR, RECEPCION];
     switch (i) {
+      case "frecuente":
+        return decir(leerPregunta(dicho, s.catalogo)?.respuesta ?? "", ofrecer);
+      case "profesional":
+        return decir("Los turnos que se piden por acá son con la Dra. Morínigo 😊.", ofrecer);
+      case "telefono":
+        return decir(`📞 Podés llamar a la clínica al ${TELEFONO_CLINICA}. También te puedo ayudar por acá.`, ofrecer);
       case "horarios":
-        return decir(`🕗 ${HORARIO}`, ofrecer);
+        if (ofrecer) e.ofrecio = true;
+        return decir(`¡Claro! 😊 ${HORARIO}${ofrecer ? " ¿Querés que también revisemos la disponibilidad de turnos?" : ""}`, ofrecer);
       case "ubicacion":
-        return decir(`📍 Estamos en ${DIRECCION}.\n\n🕗 ${HORARIO}`, ofrecer);
-      case "pagos":
-        return decir("Podés pagar en efectivo, con tarjeta de crédito, por transferencia o con créditos personales. 💳", ofrecer);
+        return decir(`¡Por supuesto! 😊 📍 Estamos en ${DIRECCION}.\n\n🕗 ${HORARIO}`, ofrecer);
+      case "pagos": {
+        const otra = /\b(debito|qr|cuotas|partes|giros?|financ\w+)\b/.exec(corregir(dicho))?.[0];
+        if (otra) avisar(`Pregunta del paciente: ${dicho.trim().slice(0, 120)}`);
+        return decir(`¡Claro! 😊 Podés pagar en efectivo, con tarjeta de crédito, por transferencia o con créditos personales.${otra ? " Por lo que me preguntás puntualmente, te lo confirma recepción." : ""} 💳`, ofrecer);
+      }
       case "miedo":
         return decir("Te entiendo perfectamente ❤️. A muchas personas les pasa lo mismo, y queremos que te sientas tranquilo/a desde el primer momento. Podés empezar con una consulta y contarle al profesional lo que te preocupa, con calma.", ofrecer);
       case "caro":
@@ -355,17 +399,36 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       case "solo_consulta":
         return decir("¡Claro que sí! 😊 Preguntame todo lo que necesites.");
       case "precio": {
-        const precio = t && precioDe(t, s.catalogo);
-        if (precio) return decir(`¡Claro! 😊 El costo de ${t.nombre.toLowerCase()} es de ${precio}.${enProcesoDeTurno(e) ? "" : " ¿Querés que te ayude a coordinar una consulta?"}`, ofrecer);
-        if (enProcesoDeTurno(e)) return decir("El costo te lo confirma recepción, así te damos la información correcta.");
+        const de = t ?? s.catalogo.tratamientos.find((x) => x.nombre === e.interes);
+        const precio = de && precioDe(de, s.catalogo);
+        if (!de && !porAveriguar(dicho) && !enProcesoDeTurno(e)) {
+          e.paso = "precio_de";
+          return decir("¡Claro! 😊 Decime qué tratamiento te interesa y te comparto la información que tenemos disponible.");
+        }
+        if (precio && !enProcesoDeTurno(e)) e.ofrecio = true;
+        if (precio) return decir(`¡Claro! 😊 El costo de ${de.nombre.toLowerCase()} es de ${precio}.${enProcesoDeTurno(e) ? "" : " ¿Querés que te ayude a coordinar una consulta?"}`, ofrecer);
+        if (enProcesoDeTurno(e)) {
+          avisar(`Quiere saber un precio${de ? `: ${de.nombre}` : ""}.`);
+          return decir(`El costo${de ? ` de ${de.nombre.toLowerCase()}` : ""} te lo confirma recepción, así te damos la información correcta.`);
+        }
         e.paso = "ofrece_recepcion";
         return decir("Para darte una información correcta, prefiero que nuestro equipo de recepción te confirme el costo. ¿Querés que te comuniquemos con ellos?", ["Sí, por favor", "No, gracias"]);
       }
       default: {
+        if (t?.respuesta && !enProcesoDeTurno(e) && !/\b(que es|que son|como es|en que consiste|para que sirve|explic\w+)\b/.test(corregir(dicho))) {
+          if (t.charla) {
+            e.paso = "charla";
+            e.motivo = t.agenda ?? CONSULTA;
+          } else if (!t.aclarar) e.ofrecio = true;
+          const tecnica = /\b(laser|invisalign|alineador(es)?|retenedor(es)?|profunda|invisibles?|removibles?|fijas?)\b/.exec(corregir(dicho))?.[0];
+          if (tecnica) avisar(`Pregunta del paciente: ${dicho.trim().slice(0, 120)}`);
+          return decir(tecnica ? t.respuesta.replace(/ (¿[^¿]*)$/, ` Si trabajamos puntualmente con eso («${tecnica}»), te lo confirma recepción. $1`) : t.respuesta, t.charla ? t.botones : t.botones ?? ofrecer);
+        }
         if (t) return decir(`${t.descripcion}\n\nEl profesional te explica en la consulta si es lo indicado para vos.`, ofrecer);
-        const otro = porAveriguar(texto);
+        const otro = porAveriguar(dicho);
+        if (otro && enProcesoDeTurno(e)) avisar(`Pregunta del paciente: ${dicho.trim().slice(0, 120)}`);
         if (otro) return decir(`Sobre ${otro}, prefiero que te lo confirme recepción para darte la información correcta. También podés venir a una consulta y el profesional te orienta.`, ofrecer);
-        const nombres = s.catalogo.tratamientos.filter((x) => x.agenda !== CONSULTA && x.agenda !== "Control de ortodoncia").map((x) => `• ${x.nombre}`);
+        const nombres = s.catalogo.tratamientos.filter((x) => x.agenda !== CONSULTA && x.agenda !== "Control de ortodoncia" && !x.soloEvaluar).map((x) => `• ${x.nombre}`);
         return decir(`En la clínica realizamos:\n\n${nombres.join("\n")}\n\n¿Sobre cuál te gustaría saber más?`);
       }
     }
@@ -401,6 +464,28 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     return Boolean(t || dia || hora || franja);
   };
 
+  /** «¿Qué días tienen lugar?» sin haber dicho para qué: contesta y sigue con el pedido. */
+  const disponibilidad = async (): Promise<Resultado> => {
+    let dias: string[];
+    try {
+      dias = [...new Set((await s.libres(CONSULTA)).map((l) => l.fecha))];
+    } catch {
+      return fallaAgenda();
+    }
+    e.accion ??= "pedir";
+    if (!dias.length) return avanzar();
+    r.estadoCrm = "Pendiente de agendamiento";
+    anotar();
+    if (e.fecha === "cualquiera") delete e.fecha;
+    if (e.fecha && dias.includes(e.fecha)) decir(`¡Sí! 😊 Para el ${fechaLegible(e.fecha).toLowerCase()} tenemos lugar.`);
+    else if (e.fecha) {
+      decir(`Para el ${fechaLegible(e.fecha).toLowerCase()} no tenemos lugar. Lo más próximo es:\n\n${dias.slice(0, 4).map((d) => `• ${fechaLegible(d)}`).join("\n")}`);
+      delete e.fecha;
+    } else mostrarDias(dias);
+    e.paso = "tratamiento";
+    decir("¿Para qué sería el turno?", ["Consulta general", "Limpieza dental", "Control ortodoncia"]);
+    return r;
+  };
   const urgencia = (grave: boolean) => {
     decir(grave
       ? `🚨 Por lo que me contás, andá ahora mismo a urgencias del hospital más cercano, no esperes una respuesta por acá. También podés llamar a la clínica: ${TELEFONO_CLINICA}. Ya le aviso a recepción.`
@@ -409,29 +494,87 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   };
   const pasarAPersona = (aviso = "Pidió hablar con una persona.") => {
     decir(variar(
-      "¡Por supuesto! 😊 Voy a derivar tu consulta a nuestro equipo de recepción para que puedan ayudarte personalmente. Si querés, ya podés dejar escrito lo que necesitás.",
+      "¡Por supuesto! 😊 Vamos a derivar tu conversación a nuestro equipo de recepción para que puedan ayudarte personalmente. Si querés, ya podés dejar escrito lo que necesitás.",
       "¡Claro que sí! 😊 Le paso tu consulta a recepción para que te ayuden personalmente. Te van a responder por acá en horario de atención.",
     ));
     return derivar(aviso);
   };
+  /** Pregunta sin respuesta autorizada: la contesta recepción. */
+  const preguntarARecepcion = () => {
+    const pregunta = texto.trim().slice(0, 120);
+    if (enProcesoDeTurno(e)) {
+      decir("Esa pregunta te la responde recepción, así te damos la información correcta. Ya se la dejo anotada 😊.");
+      r.aviso = `Pregunta del paciente: ${pregunta}`;
+      retomar();
+      return r;
+    }
+    e.consulta = pregunta;
+    e.paso = "ofrece_recepcion";
+    decir("Esa consulta prefiero que te la responda recepción, así te damos la información correcta. ¿Querés que les pase tu pregunta?", ["Sí, por favor", "No, gracias"]);
+    return r;
+  };
   const noEntendi = () => {
     e.fallos = (e.fallos ?? 0) + 1;
     if (e.fallos >= 3) return pasarAPersona("El bot no entendió la consulta: leer los últimos mensajes.");
+    if (esPregunta(texto)) return preguntarARecepcion();
+    if (e.fallos === 2) {
+      decir("Disculpá, no estoy logrando entenderte 😔. ¿Querés que te pase con recepción para que te ayuden personalmente?", ["Sí, por favor", "No, gracias"]);
+      if (e.paso === "libre") {
+        e.consulta = texto.trim().slice(0, 120);
+        e.paso = "ofrece_recepcion";
+      }
+      return r;
+    }
     decir(variar("Disculpá, no llegué a entenderte bien.", "Perdón, creo que no te entendí."));
     if (e.paso === "libre") decir("Te puedo ayudar con turnos, precios, tratamientos, horarios o la ubicación. ¿Qué necesitás?", [PEDIR, RECEPCION]);
-    else if (e.paso === "dia") decir("¿Qué día te gustaría venir? Por ejemplo: «el viernes» o «el 15».");
+    else if (e.paso === "dia") decir("¿Qué día te gustaría venir? Podés decirme, por ejemplo, «el viernes», «el 15» o «qué días tienen lugar».", e.dias?.map((d) => fechaLegible(d, "corto")));
     else if (e.paso === "hora") decir("¿Qué horario te queda mejor? Podés tocar uno de los de arriba o decirme si querés ver otros.");
     else if (e.paso === "cual_turno") decir("¿Cuál de los turnos es? Decime el día.");
     else preguntar();
     return r;
   };
 
+  const saludar = () => {
+    if (primera && r.respuestas[0] && !r.respuestas[0].texto.startsWith("¡Hola")) r.respuestas[0].texto = `¡Hola! 😊 ${r.respuestas[0].texto.replace(/^(.{0,30}?) 😊/, "$1")}`;
+    return r;
+  };
+
+  const conDolor = () => {
+    e.paso = "dolor";
+    decir("Lamento que estés pasando por eso ❤️. ¿El dolor es muy intenso o tenés también hinchazón o sangrado? Vamos a dar prioridad a tu consulta y comunicar tu situación a recepción.", OPCIONES_DOLOR);
+    r.estadoCrm = "Consulta identificada";
+    r.aviso = "Paciente con dolor: darle prioridad.";
+    return r;
+  };
+
   // ---------- Qué hacer con este mensaje ----------
-  const i = leerIntencion(texto);
+  let i = leerIntencion(texto);
+  // En medio de un pedido, «otro horario» o «cambiar para el lunes» es sobre lo que está eligiendo.
+  if (i === "reprogramar" && enProcesoDeTurno(e) && !/\b(turno|cita)\b/.test(corregir(texto))) {
+    i = null;
+    if (e.motivo && !(e.paso === "hora" && pideOtras(texto))) {
+      for (const k of ["fecha", "hora", "pedida", "vistas"] as const) delete e[k];
+      anotar();
+      return avanzar();
+    }
+  }
+  // El dolor va antes que el turno o el precio que pida en el mismo mensaje.
+  if ((i === "turno" || i === "disponibilidad" || i === "precio") && !enProcesoDeTurno(e) && e.paso !== "dolor" && e.paso !== "charla" && leDuele(texto)) {
+    const interes = e.interes;
+    limpiarTurno();
+    if (i === "precio") e.interes = interes;
+    else anotar();
+    conDolor();
+    return saludar();
+  }
+  const frecuente = !i || ["precio", "profesional", "telefono", "tratamientos", "horarios", "solo_consulta", "disponibilidad", "mi_turno"].includes(i) ? leerPregunta(texto, s.catalogo) : null;
+  const sinRespuesta = Boolean(frecuente && !frecuente.respuesta && (!i || SIEMPRE_RECEPCION.includes(frecuente.nombre)));
+  if (frecuente?.respuesta) i = "frecuente";
   if (i === "urgencia_grave" || i === "urgencia") return urgencia(i === "urgencia_grave");
 
   // Lo que se estaba preguntando va antes que las palabras clave.
-  if (e.paso === "nombre") {
+  const cortesia = /^((muchas )?gracias( por \w+( \w+)?)?|ok|okey|dale|listo|perfecto|genial|bueno|esta bien|chau|adios|nos vemos|hasta luego)$/.test(corregir(texto));
+  if (e.paso === "nombre" && !esPregunta(texto) && !cortesia) {
     const nombre = leerNombre(texto);
     if (nombre) {
       e.nombre = nombre;
@@ -455,6 +598,8 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     return derivar("RECLAMO: responder personalmente.");
   }
   if (i === "persona") return pasarAPersona();
+  // Se le acaba de ofrecer recepción porque no se lo entendió dos veces.
+  if (enProcesoDeTurno(e) && e.fallos === 2 && afirma(texto)) return pasarAPersona("El bot no entendió la consulta: leer los últimos mensajes.");
   if (i === "menu") {
     limpiarTurno();
     decir("¡Dale! 😊 ¿En qué te puedo ayudar?", [PEDIR, "Ver tratamientos", RECEPCION]);
@@ -486,6 +631,10 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   }
   if (i === "reprogramar" || i === "cancelar") {
     // «Cancelar» en medio de un pedido es dejarlo, no anular un turno ya dado.
+    if (i === "cancelar" && enProcesoDeTurno(e) && /\bno (voy a |vamos a )?p(ued|od)/.test(corregir(texto))) {
+      for (const k of ["fecha", "hora", "pedida", "franja", "vistas"] as const) delete e[k];
+      return avanzar();
+    }
     if (i === "cancelar" && enProcesoDeTurno(e) && !/\b(mi|el|un) (turno|cita)/i.test(texto)) {
       limpiarTurno();
       decir("No hay problema, lo dejamos acá 😊. Cuando quieras retomarlo, escribime.");
@@ -493,7 +642,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     }
     return buscarTurnos(i);
   }
-  if (i === "mi_turno") return buscarTurnos(undefined);
+  if (i === "mi_turno" && !sinRespuesta) return buscarTurnos(undefined);
   if (e.paso === "cual_turno") {
     const dia = leerDia(texto, s.hoy);
     const hora = leerHora(texto);
@@ -505,22 +654,79 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     }
   }
   if (e.paso === "ofrece_recepcion") {
-    if (afirma(texto)) return pasarAPersona(`Quiere saber un precio${e.interes ? `: ${e.interes}` : ""}.`);
+    if (afirma(texto)) return pasarAPersona(e.consulta ? `Pregunta del paciente: ${e.consulta}` : `Quiere saber un precio${e.interes ? `: ${e.interes}` : ""}.`);
     if (niega(texto)) {
       e.paso = "libre";
       decir("¡Está bien! 😊 Si necesitás algo más, acá estoy.");
       return r;
     }
     e.paso = "libre";
+    delete e.consulta;
+  }
+  // Varias preguntas en un mensaje: se contestan todas, y el turno al final.
+  if (!enProcesoDeTurno(e) && i !== "dolor" && e.paso !== "dolor" && e.paso !== "charla") {
+    const pedidos = partes(texto).flatMap((p): { p: string; x: Intencion | "recepcion" }[] => {
+      const f = leerPregunta(p, s.catalogo), x = leerIntencion(p);
+      if (f?.respuesta) return [{ p, x: "frecuente" }];
+      if (f && (!x || SIEMPRE_RECEPCION.includes(f.nombre))) return [{ p, x: "recepcion" }];
+      if (x === "turno" || x === "disponibilidad") return [{ p, x: "turno" }];
+      return x && JUNTABLES.includes(x) ? [{ p, x }] : [];
+    }).filter((a, n, todos) => a.x === "frecuente" || a.x === "recepcion" || todos.findIndex((b) => b.x === a.x) === n);
+    if (new Set(pedidos.map((a) => a.x)).size > 1) {
+      const nombrado = leerTratamiento(texto, s.catalogo);
+      const interes = nombrado && !nombrado.aclarar && nombrado.agenda !== CONSULTA ? nombrado.nombre : e.interes;
+      limpiarTurno();
+      e.interes = interes;
+      const conTurno = pedidos.some((a) => a.x === "turno");
+      if (conTurno) Object.assign(e, { accion: "pedir", paso: "tratamiento" });
+      // El precio va último porque puede terminar en una pregunta.
+      for (const { p, x } of [...pedidos.filter((a) => a.x !== "precio"), ...pedidos.filter((a) => a.x === "precio")]) {
+        if (x === "turno") continue;
+        if (x === "recepcion") {
+          decir(`Sobre «${p.slice(0, 60)}», te responde recepción. Ya se lo dejo anotado 😊.`);
+          avisar(`Pregunta del paciente: ${p.slice(0, 120)}`);
+        } else informar(x, p);
+      }
+      r.respuestas.forEach((x, n) => {
+        if (n > 0) x.texto = x.texto.replace(/^¡(Claro|Por supuesto)! 😊 /, "");
+        if (n < r.respuestas.length - 1) delete x.botones;
+      });
+      if (conTurno) {
+        anotar(true);
+        if (!e.motivo && interes) e.motivo = s.catalogo.tratamientos.find((t) => t.nombre === interes)?.agenda ?? CONSULTA;
+        await avanzar();
+      }
+      return saludar();
+    }
+  }
+  if (sinRespuesta) {
+    preguntarARecepcion();
+    return saludar();
+  }
+  if (e.paso === "precio_de") {
+    e.paso = "libre";
+    if (leerTratamiento(texto, s.catalogo) || porAveriguar(texto)) {
+      informar("precio");
+      return r;
+    }
+  }
+  if (e.paso === "charla") {
+    // Contesta un detalle («hace un año», «tradicionales», «no me duele») y se sigue con el turno.
+    const de = s.catalogo.tratamientos.find((t) => t.nombre === e.interes);
+    if (de?.charla === "dolor" && !/^no\b/.test(corregir(texto)) && (afirma(texto) || i === "dolor")) i = "dolor";
+    else if (!i || i === "ok" || i === "turno" || leerTratamiento(texto, s.catalogo) === de || /^no me (duele|molesta)/.test(corregir(texto))) return avanzar();
+    delete e.motivo;
+    e.paso = "libre";
   }
   if (e.paso === "dolor") {
-    if (/fuerte/i.test(texto)) return urgencia(false);
-    if (i !== "turno" && !afirma(texto) && !leerDia(texto, s.hoy)) e.paso = "libre";
-    else {
+    const t = corregir(texto);
+    if (i === "turno" || leerDia(texto, s.hoy) || niega(texto) || /\b(poco|leve|soportable|a veces)\b/.test(t)) {
       e.motivo = CONSULTA;
       anotar();
       return avanzar();
     }
+    if (afirma(texto) || /\b(fuerte|intenso|hincha\w*|sangr\w+|inflam\w+|las dos|ambas)\b/.test(t)) return urgencia(false);
+    e.paso = "libre";
   }
 
   if (i === "pensarlo") {
@@ -547,12 +753,25 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       return r;
     }
   }
+  // «¿Qué horarios tienen?» con el día ya elegido son las horas libres de ese día.
+  if (enProcesoDeTurno(e) && e.fecha && e.motivo && ["franja", "hora", "nombre", "mismo"].includes(e.paso) && (i === "disponibilidad" || (i === "horarios" && e.paso !== "nombre" && e.paso !== "mismo")) && !(e.paso === "hora" && pideOtras(texto) && !/\bdias?\b/.test(corregir(texto))) && !leerDia(texto, s.hoy)) {
+    delete e.hora;
+    if (/\bdias?\b/.test(corregir(texto)) || nombraSemana(texto)) for (const k of ["fecha", "franja", "pedida"] as const) delete e[k];
+    else e.franja = leerFranja(texto) ?? e.franja ?? "cualquiera";
+    delete e.vistas;
+    return avanzar();
+  }
   // Una consulta en medio del pedido se contesta y se retoma la pregunta.
   const quiereOtras = e.paso === "hora" && pideOtras(texto) && !leerHora(texto);
   if (enProcesoDeTurno(e) && !quiereOtras && i && INFORMATIVAS.includes(i) && !(e.paso === "tratamiento" && i === "tratamientos")) {
     informar(i);
-    if (e.paso === "hora") decir("Volviendo a tu turno: ¿cuál de los horarios te queda mejor?");
-    else preguntar();
+    retomar();
+    return r;
+  }
+  if (enProcesoDeTurno(e) && i === "dolor") return conDolor();
+  if (enProcesoDeTurno(e) && i === "saludo" && !leerDia(texto, s.hoy) && !leerTratamiento(texto, s.catalogo) && !esPregunta(texto.replace(/[¿?]/g, ""))) {
+    decir("¡Hola! 😊 Sigamos con tu turno.");
+    retomar();
     return r;
   }
   if (enProcesoDeTurno(e)) {
@@ -568,6 +787,10 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       return avanzar();
     }
     const entendio = anotar(e.paso === "tratamiento");
+    if (!entendio && (i === "disponibilidad" || nombraSemana(texto)) && (e.paso === "dia" || e.paso === "tratamiento")) {
+      if (e.motivo) return avanzar();
+      return disponibilidad();
+    }
     if (entendio && e.paso !== "nombre" && e.paso !== "mismo") {
       e.fallos = 0;
       return avanzar();
@@ -577,7 +800,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       decir("¡Perfecto! 😊 ¿Y qué necesita: una consulta general, una limpieza u otro tratamiento?", ["Consulta general", "Limpieza dental", "Control ortodoncia"]);
       return r;
     }
-    if (e.paso === "tratamiento" && !i && texto.trim().length > 2 && texto.length <= 80 && !niega(texto)) {
+    if (e.paso === "tratamiento" && !i && texto.trim().length > 2 && texto.length <= 80 && !niega(texto) && !esPregunta(texto)) {
       // Un motivo que no está en la lista: se agenda como consulta y queda anotado.
       e.interes = texto.trim().slice(0, 60);
       e.motivo = CONSULTA;
@@ -597,18 +820,29 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       preguntar();
       return r;
     }
+    if (i === "gracias" || i === "ok") {
+      if (i === "gracias") decir("¡A vos! 😊");
+      retomar();
+      return r;
+    }
+    if (porAveriguar(texto)) {
+      informar("tratamientos");
+      retomar();
+      return r;
+    }
     return noEntendi();
   }
 
   // ---------- Conversación libre ----------
   e.fallos = i || leerTratamiento(texto, s.catalogo) || porAveriguar(texto) ? 0 : e.fallos;
-  const saludar = () => {
-    if (primera && r.respuestas[0] && !r.respuestas[0].texto.startsWith("¡Hola")) r.respuestas[0].texto = `¡Hola! 😊 ${r.respuestas[0].texto}`;
-    return r;
-  };
   const nombraTratamiento = leerTratamiento(texto, s.catalogo) || porAveriguar(texto);
-  const soloSaluda = i === "saludo" && !nombraTratamiento;
-  if (i === "turno" || (nombraTratamiento && quiereHacerse(texto) && (!i || i === "saludo" || i === "tratamientos"))) {
+  if (i === "disponibilidad" && !nombraTratamiento && !e.interes) {
+    limpiarTurno();
+    await disponibilidad();
+    return saludar();
+  }
+  const soloSaluda = i === "saludo" && !nombraTratamiento && !saludaYPregunta(texto);
+  if (i === "turno" || i === "disponibilidad" || (nombraTratamiento && quiereHacerse(texto) && (!leerTratamiento(texto, s.catalogo)?.respuesta || leerDia(texto, s.hoy) || leerHora(texto)) && (!i || i === "saludo" || i === "tratamientos"))) {
     const interes = nombraTratamiento ? undefined : e.interes;
     limpiarTurno();
     e.accion = "pedir";
@@ -619,13 +853,13 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       decir(`¡Claro que sí! 😊 Busquemos un turno por ${interes.toLowerCase()}.`);
     }
     anotar(true);
+    // «Quiero que me vea la doctora»: es una consulta, no hace falta preguntar para qué.
+    if (!e.motivo && /\b(doctora|dra|dentista|odontolog[oa]|revis\w+|chequeo|que me (vean?|atiendan?)|una consulta)\b/.test(corregir(texto))) e.motivo = CONSULTA;
     await avanzar();
     return saludar();
   }
   if (i === "dolor") {
-    e.paso = "dolor";
-    decir("Lamento que estés con molestias 😔. Para saber cómo ayudarte mejor: ¿es un dolor muy fuerte, o preferís que busquemos un turno para que te revisen?", ["Es muy fuerte", PEDIR]);
-    r.estadoCrm = "Consulta identificada";
+    conDolor();
     return saludar();
   }
   if (i && INFORMATIVAS.includes(i)) {
@@ -636,9 +870,9 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     informar("tratamientos");
     return saludar();
   }
-  if (soloSaluda || (primera && !i)) {
+  if (soloSaluda || (primera && !i && !esPregunta(texto))) {
     decir(primera
-      ? "¡Hola! 😊 ¡Bienvenido/a a Clínica Odontológica San Fernando! Es un gusto saludarte. ¿En qué podemos ayudarte hoy?"
+      ? "¡Hola! 😊 ¡Bienvenido/a a Clínica Odontológica San Fernando! Es un gusto saludarte. Contame, ¿en qué podemos ayudarte?"
       : variar(`¡Hola de nuevo${nombrePila()}! 😊 ¿En qué te puedo ayudar?`, `¡Hola${nombrePila()}! Contame, ¿qué necesitás? 😊`));
     r.estadoCrm = "En conversación";
     return r;
@@ -646,6 +880,11 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   if (i === "gracias" || i === "despedida") {
     decir(variar(`¡A vos${nombrePila()}! 😊 Cualquier cosa que necesites, escribinos.`, "¡Con mucho gusto! 😊 Que tengas un lindo día."));
     return r;
+  }
+  if (ofrecido && (i === "ok" || afirma(texto))) {
+    if (!e.interes) return disponibilidad();
+    e.motivo = s.catalogo.tratamientos.find((t) => t.nombre === e.interes)?.agenda ?? CONSULTA;
+    return avanzar();
   }
   if (i === "ok") return r;
   if (afirma(texto) && e.interes) {
@@ -663,7 +902,8 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     anotar();
     return avanzar();
   }
-  return noEntendi();
+  noEntendi();
+  return saludar();
 }
 
 export const SEGUIMIENTO = "¡Hola! 😊 Queríamos saber si todavía te gustaría coordinar tu turno. Estamos para ayudarte.";

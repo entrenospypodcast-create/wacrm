@@ -109,7 +109,7 @@ describe("recepcionista: nunca promete lo que no pasó", () => {
     expect((await usar("reservar_turno", DATOS)).a.estado.reservas).toHaveLength(1);
   });
   it("rechaza datos incompletos sin tocar la agenda", async () => {
-    for (const d of [{ ...DATOS, nombre: "Ana" }, { ...DATOS, tratamiento: "Implante" }, { ...DATOS, hora: "9" }, { ...DATOS, fecha: "mañana" }]) {
+    for (const d of [{ ...DATOS, nombre: "Ana" }, { ...DATOS, nombre: "soy yo" }, { ...DATOS, tratamiento: "Implante" }, { ...DATOS, hora: "9" }, { ...DATOS, fecha: "mañana" }]) {
       expect((await usar("reservar_turno", d)).a.estado.reservas).toEqual([]);
     }
     expect(agenda).toEqual([]);

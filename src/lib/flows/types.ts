@@ -129,6 +129,9 @@ export interface CollectInputNodeConfig {
    * `condition` nodes and `handoff` notes via interpolation.
    */
   var_key: string;
+  /** Exige nombre y apellido: si no lo parece, manda este texto una vez y
+   *  después acepta lo que escriban (recepción lo corrige). */
+  pedir_nombre_de_nuevo?: string;
   /**
    * Reserved for v2. Accepted on the config but ignored by the v1.5
    * runner — captures any non-empty text.

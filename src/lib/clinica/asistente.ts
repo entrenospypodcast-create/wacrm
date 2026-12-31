@@ -6,6 +6,7 @@
 import type { AiTool } from "@/lib/ai/tools";
 import type { ChatMessage } from "@/lib/ai/types";
 import { TRATAMIENTOS_AGENDA, fechaLegible, horasLibres, reservarTurno, type HoraLibre } from "./agenda";
+import { leerNombre } from "./nombre";
 import { INSTRUCCIONES, TELEFONO_CLINICA } from "./instrucciones";
 
 export const MOTIVOS = ["urgencia", "persona", "reclamo", "turno", "informacion", "otro"] as const;
@@ -117,11 +118,11 @@ export function crearAsistente(telefono: string, opciones: { simular?: boolean }
           tratamiento: limpio(d.tratamiento, 60),
           fecha: limpio(d.fecha, 10),
           hora: limpio(d.hora, 5),
-          nombre: limpio(d.nombre, 80),
+          nombre: leerNombre(limpio(d.nombre, 100)) ?? "",
         };
         if (!TRATAMIENTOS_AGENDA.includes(r.tratamiento)) return "Error: tratamiento no válido.";
         if (!/^\d{4}-\d{2}-\d{2}$/.test(r.fecha) || !/^\d{2}:\d{2}$/.test(r.hora)) return "Error: fecha u hora con formato incorrecto.";
-        if (r.nombre.split(" ").length < 2) return "Falta el apellido: pedí nombre y apellido antes de reservar.";
+        if (!r.nombre) return "Falta el nombre: pedí con amabilidad nombre y apellido de quien se va a atender. No uses respuestas como 'soy yo' ni el apodo de WhatsApp.";
         const vars = { agenda_fecha: r.fecha, agenda_hora: r.hora, nombre: r.nombre, motivo: r.tratamiento };
         try {
           // Reintentar es seguro: la base reconoce la misma reserva.

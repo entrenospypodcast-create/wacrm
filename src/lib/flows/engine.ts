@@ -40,6 +40,7 @@ import {
   engineSendMedia,
   engineSendText,
 } from "./meta-send";
+import { leerNombre } from "@/lib/clinica/nombre";
 import { decideFallback, resolveFallbackPolicy } from "./fallback";
 import { addContactTagAndDispatch } from "@/lib/contacts/tag-events";
 import { removeContactTag } from "@/lib/contacts/tag-write";
@@ -1163,8 +1164,10 @@ async function handleReplyForActiveRun(
     currentNode.node_type === "collect_input"
   ) {
     const cfg = currentNode.config as unknown as CollectInputNodeConfig;
-    const captured = message.text.trim();
-    if (captured.length > 0 && cfg.var_key && cfg.next_node_key) {
+    const nombre = cfg.pedir_nombre_de_nuevo ? leerNombre(message.text) : null;
+    const captured = nombre ?? message.text.trim();
+    const falta = Boolean(cfg.pedir_nombre_de_nuevo) && !nombre && run.reprompt_count === 0;
+    if (!falta && captured.length > 0 && cfg.var_key && cfg.next_node_key) {
       const newVars = { ...run.vars, [cfg.var_key]: captured };
       if (!(await claimReplyTransition(db, run, cfg.next_node_key, { vars: newVars }))) {
         return lostReplyRace(db, run, currentNode.node_key);
@@ -1244,7 +1247,7 @@ async function handleReplyForActiveRun(
           userId: run.user_id,
           conversationId: run.conversation_id!,
           contactId: run.contact_id!,
-          text: interpolateVars(cfg.prompt_text, run.vars),
+          text: interpolateVars(cfg.pedir_nombre_de_nuevo ?? cfg.prompt_text, run.vars),
         });
       }
     } catch (err) {

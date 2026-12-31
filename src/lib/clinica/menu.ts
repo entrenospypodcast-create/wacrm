@@ -45,7 +45,7 @@ const nodes: Nodo[] = [
   {
     node_key: "turno_nombre",
     node_type: "collect_input",
-    config: { prompt_text: "¡Claro que sí! 😊 Con mucho gusto te ayudo a coordinar tu turno. ¿Me decís el nombre y apellido de la persona que se va a atender?", var_key: "nombre", next_node_key: "turno_motivo" },
+    config: { prompt_text: "¡Claro que sí! 😊 Con mucho gusto te ayudo a coordinar tu turno. ¿Me decís el nombre y apellido de la persona que se va a atender?", var_key: "nombre", pedir_nombre_de_nuevo: "¡Perfecto! 😊 Para anotarte bien en la agenda, ¿me escribís el nombre y apellido completos? Por ejemplo: María González.", next_node_key: "turno_motivo" },
   },
   {
     node_key: "turno_motivo",

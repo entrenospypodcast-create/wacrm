@@ -21,6 +21,7 @@ export function createFakeDb(tables: FakeTables, failingTables: ReadonlySet<stri
     let inserted: Row[] = [];
     let limit: number | null = null;
     let headCount = false;
+    let orden: ((a: Row, b: Row) => number) | null = null;
 
     const execute = () => {
       if (failingTables.has(table)) {
@@ -31,6 +32,7 @@ export function createFakeDb(tables: FakeTables, failingTables: ReadonlySet<stri
         return { data: inserted.map((r) => structuredClone(r)), error: null, count: null };
       }
       const matched = rows.filter((r) => filters.every((f) => f(r)));
+      if (orden) matched.sort(orden);
       if (op === "update") {
         for (const r of matched) Object.assign(r, structuredClone(patch));
         return { data: matched.map((r) => structuredClone(r)), error: null, count: null };
@@ -68,7 +70,11 @@ export function createFakeDb(tables: FakeTables, failingTables: ReadonlySet<stri
         if (operator === "eq") filters.push((r) => readColumn(r, column) === value);
         return builder;
       },
-      order: () => builder,
+      order: (column: string, opts?: { ascending?: boolean }) => {
+        const sentido = opts?.ascending === false ? -1 : 1;
+        orden = (a, b) => sentido * String(a[column] ?? "").localeCompare(String(b[column] ?? ""));
+        return builder;
+      },
       limit: (n: number) => {
         limit = n;
         return builder;

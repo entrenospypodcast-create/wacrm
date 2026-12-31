@@ -2,6 +2,7 @@ import { timingSafeEqual } from 'node:crypto'
 import { NextResponse } from 'next/server'
 import { supabaseAdmin } from '@/lib/flows/admin-client'
 import { checkRunTimeout, markRunTimedOut } from '@/lib/flows/timeout'
+import { enviarSeguimientos } from '@/lib/clinica/recepcion-crm'
 
 const TIMEOUT_SWEEP_PAGE_SIZE = 500
 const TIMEOUT_SWEEP_MAX_PAGES = 20
@@ -81,6 +82,9 @@ export async function GET(request: Request) {
 
     if (rows.length < TIMEOUT_SWEEP_PAGE_SIZE || sweptThisPage === 0) break
   }
+
+  // Recordatorio a quien dejó un turno a medio pedir. No lanza errores.
+  await enviarSeguimientos(admin, now)
 
   return NextResponse.json({ swept })
 }

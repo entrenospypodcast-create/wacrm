@@ -26,6 +26,7 @@ import { isSignedByAccountApp } from '@/lib/whatsapp/app-binding'
 import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
+import { atenderPorReglas } from '@/lib/clinica/recepcion-crm'
 import { atiendeLaAsistente, dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
@@ -852,7 +853,16 @@ async function processMessage(
   // no active flows take the runner's early-exit "no_match" path
   // basically for free (one indexed SELECT for the active run).
   // ============================================================
-  const flowResult = await dispatchInboundToFlows({
+  // La recepcionista por reglas atiende primero; `null` = no está encendida.
+  const porReglas = await atenderPorReglas({
+    accountId,
+    contactId: contactRecord.id,
+    conversationId: conversation.id,
+    texto: contentText ?? message.text?.body ?? '',
+    tipo: message.type,
+    metaMessageId: message.id,
+  })
+  const flowResult = porReglas ?? await dispatchInboundToFlows({
     accountId,
     userId: configOwnerUserId,
     contactId: contactRecord.id,

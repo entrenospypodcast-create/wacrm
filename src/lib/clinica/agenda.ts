@@ -127,6 +127,21 @@ export function leerEleccion(id: string, lista?: ListaAgenda): { vars: Vars; sig
   return { vars: { ...base, agenda_desde: clase === "p" ? Number(extra) || 0 : 0 }, siguiente: lista.al_elegir_dia };
 }
 
+/** Turnos próximos sacados por este mismo número desde WhatsApp. */
+export async function turnosDe(telefono: string) {
+  return (await llamar("bot_mis_turnos", { p_telefono: telefono })) as (HoraLibre & { tratamiento: string; confirmado: boolean })[];
+}
+
+export async function cancelarTurno(telefono: string, t: HoraLibre): Promise<boolean> {
+  return (await llamar("bot_cancelar", { p_telefono: telefono, p_fecha: t.fecha, p_hora: t.hora })) === "ok";
+}
+
+export async function reprogramarTurno(telefono: string, viejo: HoraLibre, nuevo: HoraLibre) {
+  return (await llamar("bot_reprogramar", {
+    p_telefono: telefono, p_fecha: viejo.fecha, p_hora: viejo.hora, p_nueva_fecha: nuevo.fecha, p_nueva_hora: nuevo.hora,
+  })) as "ok" | "ocupado" | "no_existe";
+}
+
 export async function reservarTurno(vars: Vars, telefono: string): Promise<ResultadoReserva> {
   return (await llamar("bot_reservar", {
     p_fecha: texto(vars.agenda_fecha),

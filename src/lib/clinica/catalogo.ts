@@ -92,6 +92,8 @@ export function precioDe(t: Tratamiento, c: Catalogo): string | null {
   return (c.precios.find((p) => normalizar(p.nombre) === n) ?? c.precios.find((p) => leerTratamiento(p.nombre, c)?.nombre === t.nombre))?.precio ?? null;
 }
 
+/** Precios, promociones, especialistas y detalles de pago: decisión de la clínica (31/12/2026), el bot no los informa. */
+export const QUIEN_INFORMA = "la secretaria, o la Dra. Luz Morínigo en la consulta";
 export const EDAD_MINIMA = 12;
 const POR_EDAD = `Atendemos pacientes a partir de los ${EDAD_MINIMA} años 😊.`;
 /** Lo que la clínica ya confirmó (31/12/2026). El documento «Preguntas» del CRM lo reemplaza. */
@@ -100,7 +102,7 @@ const CONFIRMADAS: Record<string, string> = {
   "Edad": POR_EDAD,
   "Seguro": "Por el momento no trabajamos con seguros. Podés pagar en efectivo, con tarjeta de débito o crédito, por transferencia o en cuotas 😊.",
   "Factura": "Sí, entregamos factura 😊.",
-  "Profesionales": "Sí, además de la Dra. Morínigo atienden otros profesionales en la clínica 😊. Los turnos que se piden por acá son con la Dra. Morínigo; si preferís a otro profesional, te ayuda recepción.",
+  "Profesionales": "Sí, además de la Dra. Morínigo atienden otros profesionales en la clínica 😊. Sobre quiénes son y su especialidad te informa " + QUIEN_INFORMA + ". Los turnos que se piden por acá son con la Dra. Morínigo.",
 };
 
 /** Preguntas frecuentes de la lista de la clínica. La respuesta la escribe la clínica; sin ella, contesta recepción. */

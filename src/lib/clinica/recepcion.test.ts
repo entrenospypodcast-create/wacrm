@@ -104,7 +104,7 @@ describe("pedir un turno", () => {
     expect(t).toContain("Mcal. Estigarribia");
     expect(t).toMatch(/día/);
     expect(e).toMatchObject({ paso: "dia" });
-    expect(await decir("cuánto cuesta?")).toMatch(/recepción[\s\S]*día/);
+    expect(await decir("cuánto cuesta?")).toMatch(/secretaria[\s\S]*día/);
   });
   it("ofrece otros horarios, otro día y lo más cercano", async () => {
     await decir("turno limpieza", "el viernes", "a la tarde");
@@ -196,11 +196,27 @@ describe("consultas, dudas y derivación", () => {
       ["Voy a pensarlo", "No hay ningún problema"], ["está muy caro", "alternativas de pago"], ["No tengo tiempo", "por la mañana o por la tarde"],
       ["solo estoy consultando", "Preguntame todo"], ["tengo mucho miedo al dentista", "Te entiendo perfectamente"], ["¿sos un robot?", "recepcionista virtual"],
       ["aceptan tarjeta?", "débito o crédito"], ["hacen endodoncia?", "te lo confirme recepción"], ["qué es un implante?", "reemplaza la raíz"],
-      ["qué puedo tomar para el dolor", "no puedo recomendarte"], ["me duele una muela", "¿El dolor es muy intenso"], ["puedo cancelar con tarjeta?", "débito o crédito"], ["atienden niños?", "a partir de los 12 años"], ["trabajan con ips?", "no trabajamos con seguros"], ["dan factura?", "entregamos factura"], ["puedo pagar en cuotas?", "plan de pagos en cuotas"], ["tienen otros doctores?", "otros profesionales"], ["hay ortodoncista?", "te la responda recepción"],
+      ["qué puedo tomar para el dolor", "no puedo recomendarte"], ["me duele una muela", "¿El dolor es muy intenso"], ["puedo cancelar con tarjeta?", "débito o crédito"], ["atienden niños?", "a partir de los 12 años"], ["trabajan con ips?", "no trabajamos con seguros"], ["dan factura?", "entregamos factura"], ["puedo pagar en cuotas?", "plan de pagos en cuotas"], ["tienen otros doctores?", "otros profesionales"], ["hay ortodoncista?", "te lo informa la secretaria"],
     ]) { e = null; expect(await decir(t), t).toContain(x); expect(r.derivar, t).toBeFalsy(); }
   });
+  it("precios, promociones, especialistas y detalles de pago: solo la secretaria o la Dra. Luz Morínigo", async () => {
+    for (const t of ["cuanto cuesta un implante?", "que promociones tienen?", "hay ortodoncista?", "tienen otros doctores?", "aceptan giros?", "puedo pagar con qr?", "en cuantas cuotas puedo pagar?"]) {
+      e = null;
+      const x = await decir(t);
+      expect(x, t).toMatch(/la secretaria, o la Dra. Luz Morínigo en la consulta/);
+      expect(x, t).not.toMatch(/\d+ ?(gs|cuotas)/i);
+    }
+    e = null;
+    await decir("cuanto cuesta un implante?", "Hablar con recepción");
+    expect(r).toMatchObject({ derivar: true });
+    expect(r.aviso).toContain("Implantes");
+    e = null;
+    await decir("cuanto cuesta una limpieza?", "Pedir un turno");
+    expect(e).toMatchObject({ paso: "dia", motivo: "Limpieza y profilaxis" });
+    expect(r.derivar).toBeFalsy();
+  });
   it("da un precio solo si la clínica lo cargó y está vigente", async () => {
-    expect(await decir("cuánto cuesta la limpieza?")).toContain("prefiero que nuestro equipo");
+    expect(await decir("cuánto cuesta la limpieza?")).toContain("te los informa la secretaria");
     expect(await decir("Sí, por favor")).toContain("recepción");
     expect(r.aviso).toContain("Limpieza dental");
     s.catalogo = armarCatalogo([{ title: "Precios", content: "Limpieza: 150.000 Gs\nImplantes: 1 Gs (hasta 01/12/2026)" }, { title: "Tratamientos", content: "Endodoncia: Se limpia el interior del diente." }], HOY);
@@ -230,8 +246,8 @@ describe("consultas, dudas y derivación", () => {
     await decir("sacar muela", "No me duele");
     expect(e).toMatchObject({ paso: "dia", motivo: "Consulta y evaluación", interes: "Extracción" });
     e = null;
-    expect(await decir("cuanto sale?")).toContain("Decime qué tratamiento");
-    expect(await decir("limpiesa")).toContain("te confirme el costo");
+    expect(await decir("cuanto sale?")).toContain("te los informa la secretaria");
+    expect(await decir("limpiesa")).toContain("limpieza");
     e = null;
     await decir("quiero un implante", "Consultar precios");
     expect(await decir("si")).toContain("recepción");
@@ -244,7 +260,7 @@ describe("consultas, dudas y derivación", () => {
   });
   it("contesta todo lo que pregunta en un mismo mensaje, y el dolor primero", async () => {
     let t = await decir("Hola, quiero saber cuánto cuesta una limpieza y sacar turno");
-    expect(t).toContain("El costo de limpieza dental te lo confirma recepción");
+    expect(t).toContain("El costo de limpieza dental te lo informa la secretaria");
     expect(t).toMatch(/día/);
     expect(e).toMatchObject({ paso: "dia", motivo: "Limpieza y profilaxis" });
     expect(r.aviso).toContain("Limpieza dental");
@@ -255,7 +271,7 @@ describe("consultas, dudas y derivación", () => {
     e = null;
     t = await decir("aceptan tarjeta y tienen estacionamiento?");
     expect(t).toContain("débito o crédito");
-    expect(t).toContain("te responde recepción");
+    expect(t).toContain("te informa la secretaria");
     expect(r.aviso).toContain("tienen estacionamiento");
     e = null;
     expect(await decir("me duele una muela y quiero un turno")).toContain("muy intenso");

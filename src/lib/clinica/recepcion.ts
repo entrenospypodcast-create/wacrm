@@ -1,5 +1,5 @@
 import { fechaLegible, type HoraLibre, type ResultadoReserva } from "./agenda";
-import { CONSULTA, EDAD_MINIMA, leerPregunta, leerTratamiento, porAveriguar, precioDe, type Catalogo } from "./catalogo";
+import { CONSULTA, EDAD_MINIMA, leerPregunta, leerTratamiento, porAveriguar, precioDe, QUIEN_INFORMA, type Catalogo } from "./catalogo";
 import {
   afirma, corregir, diasDeLaSemana, diaSemana, esMenorDe, esPregunta, hablaDeUnChico, nombraSemana, leerDia, leerFranja, leerHora, leDuele, leerIntencion, niega, partes, pideOtras, quiereHacerse, saludaYPregunta,
   type Franja, type Intencion,
@@ -387,7 +387,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       case "pagos": {
         const otra = /\b(qr|giros?|cuantas cuotas|sin interes(es)?|tigo money|billetera)\b/.exec(corregir(dicho))?.[0];
         if (otra) avisar(`Pregunta del paciente: ${dicho.trim().slice(0, 120)}`);
-        return decir(`¡Claro! 😊 Podés pagar en efectivo, con tarjeta de débito o crédito, por transferencia bancaria o con un plan de pagos en cuotas. También hay créditos personales.${otra ? " Por lo que me preguntás puntualmente, te lo confirma recepción." : ""} 💳`, ofrecer);
+        return decir(`¡Claro! 😊 Podés pagar en efectivo, con tarjeta de débito o crédito, por transferencia bancaria o con un plan de pagos en cuotas. También hay créditos personales.${otra ? ` Lo que me preguntás puntualmente te lo informa ${QUIEN_INFORMA}.` : ""} 💳`, ofrecer);
       }
       case "miedo":
         return decir("Te entiendo perfectamente ❤️. A muchas personas les pasa lo mismo, y queremos que te sientas tranquilo/a desde el primer momento. Podés empezar con una consulta y contarle al profesional lo que te preocupa, con calma.", ofrecer);
@@ -402,7 +402,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       case "precio": {
         const de = t ?? s.catalogo.tratamientos.find((x) => x.nombre === e.interes);
         const precio = de && precioDe(de, s.catalogo);
-        if (!de && !porAveriguar(dicho) && !enProcesoDeTurno(e)) {
+        if (!de && s.catalogo.precios.length && !porAveriguar(dicho) && !enProcesoDeTurno(e)) {
           e.paso = "precio_de";
           return decir("¡Claro! 😊 Decime qué tratamiento te interesa y te comparto la información que tenemos disponible.");
         }
@@ -410,10 +410,10 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
         if (precio) return decir(`¡Claro! 😊 El costo de ${de.nombre.toLowerCase()} es de ${precio}.${enProcesoDeTurno(e) ? "" : " ¿Querés que te ayude a coordinar una consulta?"}`, ofrecer);
         if (enProcesoDeTurno(e)) {
           avisar(`Quiere saber un precio${de ? `: ${de.nombre}` : ""}.`);
-          return decir(`El costo${de ? ` de ${de.nombre.toLowerCase()}` : ""} te lo confirma recepción, así te damos la información correcta.`);
+          return decir(`El costo${de ? ` de ${de.nombre.toLowerCase()}` : ""} te lo informa ${QUIEN_INFORMA}.`);
         }
         e.paso = "ofrece_recepcion";
-        return decir("Para darte una información correcta, prefiero que nuestro equipo de recepción te confirme el costo. ¿Querés que te comuniquemos con ellos?", ["Sí, por favor", "No, gracias"]);
+        return decir(`Los costos te los informa ${QUIEN_INFORMA} 😊. ¿Querés que te comunique con la secretaria, o preferís pedir un turno?`, [RECEPCION, PEDIR]);
       }
       default: {
         if (t?.respuesta && !enProcesoDeTurno(e) && !/\b(que es|que son|como es|en que consiste|para que sirve|explic\w+)\b/.test(corregir(dicho))) {
@@ -501,17 +501,17 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     return derivar(aviso);
   };
   /** Pregunta sin respuesta autorizada: la contesta recepción. */
-  const preguntarARecepcion = () => {
+  const preguntarARecepcion = (reservada = false) => {
     const pregunta = texto.trim().slice(0, 120);
     if (enProcesoDeTurno(e)) {
-      decir("Esa pregunta te la responde recepción, así te damos la información correcta. Ya se la dejo anotada 😊.");
+      decir(reservada ? `Eso te lo informa ${QUIEN_INFORMA}. Ya le dejo anotada tu pregunta 😊.` : "Esa pregunta te la responde recepción, así te damos la información correcta. Ya se la dejo anotada 😊.");
       r.aviso = `Pregunta del paciente: ${pregunta}`;
       retomar();
       return r;
     }
     e.consulta = pregunta;
     e.paso = "ofrece_recepcion";
-    decir("Esa consulta prefiero que te la responda recepción, así te damos la información correcta. ¿Querés que les pase tu pregunta?", ["Sí, por favor", "No, gracias"]);
+    decir(reservada ? `Eso te lo informa ${QUIEN_INFORMA} 😊. ¿Querés que le pase tu pregunta a la secretaria?` : "Esa consulta prefiero que te la responda recepción, así te damos la información correcta. ¿Querés que les pase tu pregunta?", ["Sí, por favor", "No, gracias"]);
     return r;
   };
   const noEntendi = () => {
@@ -606,7 +606,8 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     decir("Lamento mucho lo que pasó, y gracias por contárnoslo. Le paso tu mensaje a recepción para que lo atiendan personalmente. Si querés, dejá escrito acá lo que ocurrió.");
     return derivar("RECLAMO: responder personalmente.");
   }
-  if (i === "persona") return pasarAPersona();
+  const pendiente = e.consulta ? `Pregunta del paciente: ${e.consulta}` : `Quiere saber un precio${e.interes ? `: ${e.interes}` : ""}.`;
+  if (i === "persona") return pasarAPersona(e.paso === "ofrece_recepcion" ? pendiente : undefined);
   // Se le acaba de ofrecer recepción porque no se lo entendió dos veces.
   if (enProcesoDeTurno(e) && e.fallos === 2 && afirma(texto)) return pasarAPersona("El bot no entendió la consulta: leer los últimos mensajes.");
   if (i === "menu") {
@@ -663,7 +664,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     }
   }
   if (e.paso === "ofrece_recepcion") {
-    if (afirma(texto)) return pasarAPersona(e.consulta ? `Pregunta del paciente: ${e.consulta}` : `Quiere saber un precio${e.interes ? `: ${e.interes}` : ""}.`);
+    if (afirma(texto)) return pasarAPersona(pendiente);
     if (niega(texto)) {
       e.paso = "libre";
       decir("¡Está bien! 😊 Si necesitás algo más, acá estoy.");
@@ -692,7 +693,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       for (const { p, x } of [...pedidos.filter((a) => a.x !== "precio"), ...pedidos.filter((a) => a.x === "precio")]) {
         if (x === "turno") continue;
         if (x === "recepcion") {
-          decir(`Sobre «${p.slice(0, 60)}», te responde recepción. Ya se lo dejo anotado 😊.`);
+          decir(`Sobre «${p.slice(0, 60)}», te informa la secretaria. Ya se lo dejo anotado 😊.`);
           avisar(`Pregunta del paciente: ${p.slice(0, 120)}`);
         } else informar(x, p);
       }
@@ -709,7 +710,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     }
   }
   if (sinRespuesta) {
-    preguntarARecepcion();
+    preguntarARecepcion(["Promociones", "Especialistas"].includes(frecuente!.nombre));
     return saludar();
   }
   if (e.paso === "precio_de") {

@@ -281,6 +281,11 @@ describe("consultas, dudas y derivación", () => {
     expect(llamadas).toEqual([]);
     expect(e).toMatchObject({ paso: "nombre" });
   });
+  it("manda el enlace de Google Maps con la ubicación y con el turno", async () => {
+    expect(await decir("pasame el maps")).toContain("https://maps.app.goo.gl/io7jboSPJLZv9Ldn9");
+    e = null;
+    expect(await decir("turno limpieza el viernes a las 9", "Ana Prueba")).toContain("maps.app.goo.gl");
+  });
   it("ofrece una persona al segundo mensaje que no entiende", async () => {
     await decir("hola", "asdf");
     expect(await decir("qwer")).toContain("pase con recepción");

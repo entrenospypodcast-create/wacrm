@@ -82,6 +82,7 @@ export interface Servicios {
 }
 
 export const DIRECCION = "Ruta 2 Mcal. Estigarribia, entre 28 de Febrero y 1ra Junta Municipal, Fernando de la Mora";
+const MAPA = "https://maps.app.goo.gl/io7jboSPJLZv9Ldn9";
 const HORARIO = "Atendemos de lunes a viernes de 8:00 a 19:00 y los sábados de 8:00 a 13:00. Los domingos está cerrado y en feriados puede cambiar.";
 const PEDIR = "Pedir un turno";
 const RECEPCION = "Hablar con recepción";
@@ -290,7 +291,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       decir("Veo que ya tenés dos turnos pendientes desde este número. Le paso tu pedido a recepción para que lo revise y te ayude.");
       return derivar(`Quiere un tercer turno: ${cuando(t)}, ${t.nombre}.`);
     }
-    const ficha = `📅 Fecha: ${fechaLegible(t.fecha)}\n🕒 Hora: ${t.hora}\n👤 Paciente: ${t.nombre}\n🦷 Motivo: ${e.interes ?? t.tratamiento}\n📍 ${DIRECCION}`;
+    const ficha = `📅 Fecha: ${fechaLegible(t.fecha)}\n🕒 Hora: ${t.hora}\n👤 Paciente: ${t.nombre}\n🦷 Motivo: ${e.interes ?? t.tratamiento}\n📍 ${DIRECCION}\n🗺️ ${MAPA}`;
     decir(s.confirmaSolo
       ? `¡Listo! 😊 Tu turno quedó confirmado.\n\n${ficha}\n\n¡Te esperamos!`
       : `¡Listo! 😊 Ya te guardamos este horario:\n\n${ficha}\n\nRecepción te lo confirma por acá. ¡Gracias por elegirnos!`);
@@ -382,7 +383,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
         if (ofrecer) e.ofrecio = true;
         return decir(`¡Claro! 😊 ${HORARIO}${ofrecer ? " ¿Querés que también revisemos la disponibilidad de turnos?" : ""}`, ofrecer);
       case "ubicacion":
-        return decir(`¡Por supuesto! 😊 📍 Estamos en ${DIRECCION}.\n\n🕗 ${HORARIO}`, ofrecer);
+        return decir(`¡Por supuesto! 😊 📍 Estamos en ${DIRECCION}.\n\n🗺️ Cómo llegar: ${MAPA}\n\n🕗 ${HORARIO}`, ofrecer);
       case "pagos": {
         const otra = /\b(debito|qr|cuotas|partes|giros?|financ\w+)\b/.exec(corregir(dicho))?.[0];
         if (otra) avisar(`Pregunta del paciente: ${dicho.trim().slice(0, 120)}`);

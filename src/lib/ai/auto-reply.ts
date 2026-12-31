@@ -7,12 +7,38 @@ import { buildSystemPrompt } from './defaults'
 import { buildHandoffSummary } from './handoff'
 import { logAiUsage } from './usage'
 import { latestUserMessage } from './query'
+import type { AiConfig, ChatMessage } from './types'
 import {
   engineSendText,
   loadAccountMetaCredentials,
 } from '@/lib/flows/meta-send'
 import { sendTypingIndicator } from '@/lib/whatsapp/meta-api'
+import { dispatchInboundToFlows } from '@/lib/flows/engine'
+import {
+  agendaConfigurada,
+  componerSalida,
+  crearAsistente,
+  notaDerivacion,
+  pideMenu,
+  promptAsistente,
+  type Salida,
+} from '@/lib/clinica/asistente'
 import { checkRateLimit, RATE_LIMITS } from '@/lib/rate-limit'
+
+/** Respuestas por conversación y día de la recepcionista; frena bucles y abusos. */
+const CLINICA_TOPE_DIARIO = 40
+/** Tras este silencio, una conversación derivada vuelve a la recepcionista. */
+const CLINICA_RETOMA_MS = 24 * 60 * 60 * 1000
+
+/** ¿Contesta la recepcionista de IA (y no el menú por palabras clave)? */
+export async function atiendeLaAsistente(accountId: string, text: string): Promise<boolean> {
+  if (!agendaConfigurada() || !text.trim() || pideMenu(text)) return false
+  try {
+    return Boolean((await loadAiConfig(accountId))?.autoReplyEnabled)
+  } catch {
+    return false
+  }
+}
 
 interface DispatchArgs {
   /** Tenancy key — drives config, contact, and whatsapp_config lookups. */
@@ -83,15 +109,26 @@ export async function dispatchInboundToAiReply(
 
     const { data: conv, error: convErr } = await db
       .from('conversations')
-      .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count')
+      .select('assigned_agent_id, ai_autoreply_disabled, ai_reply_count, ai_handoff_summary')
       .eq('id', conversationId)
       .maybeSingle()
     if (convErr || !conv) return
     if (conv.assigned_agent_id) return // a human owns this thread
-    if (conv.ai_autoreply_disabled) return // handed off / turned off here
+    const clinica = agendaConfigurada()
+    if (conv.ai_autoreply_disabled) {
+      // handed off / turned off here
+      if (!clinica || !conv.ai_handoff_summary) return
+      if (!(await tranquilaHace(db, conversationId, CLINICA_RETOMA_MS))) return
+      await db
+        .from('conversations')
+        .update({ ai_autoreply_disabled: false, ai_handoff_summary: null })
+        .eq('id', conversationId)
+    }
     // Cheap early-out; the authoritative cap check is the atomic claim
     // below (this read can race a concurrent inbound).
-    if (conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+    // La clínica cuenta por día: un paciente vuelve muchas veces al mismo chat.
+    if (!clinica && conv.ai_reply_count >= config.autoReplyMaxPerConversation) return
+    if (clinica && (await respuestasDeHoy(db, conversationId)) >= CLINICA_TOPE_DIARIO) return
 
     const messages = await buildConversationContext(db, conversationId)
     if (messages.length === 0) return
@@ -129,6 +166,11 @@ export async function dispatchInboundToAiReply(
       config,
       latestUserMessage(messages),
     )
+
+    if (clinica) {
+      await responderClinica(db, args, config, messages, knowledge, conv.ai_reply_count ?? 0)
+      return
+    }
 
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
@@ -224,6 +266,124 @@ export async function dispatchInboundToAiReply(
   } catch (err) {
     console.error('[ai auto-reply] dispatch failed:', err)
   }
+}
+
+async function responderClinica(
+  db: ReturnType<typeof supabaseAdmin>,
+  args: DispatchArgs,
+  config: AiConfig,
+  messages: ChatMessage[],
+  knowledge: string[],
+  replyCount: number,
+): Promise<void> {
+  const { accountId, conversationId, contactId, configOwnerUserId, inboundMessageId } = args
+  const { data: contact } = await db
+    .from('contacts')
+    .select('name, phone')
+    .eq('id', contactId)
+    .maybeSingle()
+  const asistente = crearAsistente(contact?.phone ?? '')
+
+  let salida: Salida
+  try {
+    const { text, handoff, usage } = await generateReply({
+      config,
+      systemPrompt: promptAsistente({
+        indicaciones: config.systemPrompt,
+        conocimientos: knowledge,
+        nombreContacto: contact?.name ?? null,
+      }),
+      messages,
+      tools: asistente.herramientas,
+    })
+    void logAiUsage(db, {
+      accountId,
+      conversationId,
+      mode: 'auto_reply',
+      provider: config.provider,
+      model: config.model,
+      usage,
+    })
+    salida = componerSalida({ estado: asistente.estado, texto: text, pidioDerivar: handoff, mensajes: messages })
+  } catch (err) {
+    console.error('[ai auto-reply] la IA no respondió:', err)
+    // Lo que ya pasó (reserva o derivación) se avisa igual; si no pasó nada,
+    // atiende el menú.
+    if (!asistente.estado.reservas.length && !asistente.estado.derivar) {
+      const menu = await dispatchInboundToFlows({
+        accountId,
+        userId: configOwnerUserId,
+        contactId,
+        conversationId,
+        message: { kind: 'text', text: 'menú', meta_message_id: inboundMessageId ?? '' },
+        isFirstInboundMessage: false,
+      })
+      if (menu.consumed) return
+    }
+    salida = componerSalida({ estado: asistente.estado, texto: '', pidioDerivar: false, mensajes: messages })
+  }
+
+  if (salida.derivar) {
+    const summary = `${notaDerivacion(salida.derivar)} ${buildHandoffSummary({ messages, replyCount })}`
+    await db
+      .from('conversations')
+      .update({ ai_autoreply_disabled: true, ai_handoff_summary: summary })
+      .eq('id', conversationId)
+  } else if (!salida.reservo) {
+    if (inboundMessageId && (await hasNewerInbound(db, conversationId, inboundMessageId))) return
+    const { data: claimed, error } = await db.rpc('claim_ai_reply_slot', {
+      conversation_id: conversationId,
+      max_replies: 2_147_483_647,
+    })
+    if (error) console.error('[ai auto-reply] claim_ai_reply_slot failed:', error)
+    if (claimed !== true) return
+  }
+
+  await engineSendText({
+    accountId,
+    userId: configOwnerUserId,
+    conversationId,
+    contactId,
+    text: salida.texto,
+    aiGenerated: true,
+  })
+  // Se asigna después de avisar al paciente: así el mensaje nunca se pierde.
+  if (salida.derivar && config.handoffAgentId) {
+    await db
+      .from('conversations')
+      .update({ assigned_agent_id: config.handoffAgentId })
+      .eq('id', conversationId)
+      .is('assigned_agent_id', null)
+  }
+}
+
+/** ¿El mensaje anterior al que acaba de llegar tiene más de `ms`? */
+async function tranquilaHace(
+  db: ReturnType<typeof supabaseAdmin>,
+  conversationId: string,
+  ms: number,
+): Promise<boolean> {
+  const { data } = await db
+    .from('messages')
+    .select('created_at')
+    .eq('conversation_id', conversationId)
+    .order('created_at', { ascending: false })
+    .limit(2)
+  const previo = data?.[1]?.created_at
+  return Boolean(previo) && Date.now() - new Date(previo).getTime() > ms
+}
+
+async function respuestasDeHoy(
+  db: ReturnType<typeof supabaseAdmin>,
+  conversationId: string,
+): Promise<number> {
+  const { count } = await db
+    .from('messages')
+    .select('id', { count: 'exact', head: true })
+    .eq('conversation_id', conversationId)
+    .eq('sender_type', 'bot')
+    .gte('created_at', new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString())
+  return count ?? 0
 }
 
 async function hasNewerInbound(

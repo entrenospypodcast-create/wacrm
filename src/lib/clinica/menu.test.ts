@@ -16,16 +16,10 @@ describe("menú de la clínica", () => {
     }
     expect(matchesKeywordTrigger("gracias", MENU_CLINICA.trigger_config)).toBe(false);
   });
-  it("pide los datos y avisa que falta confirmar antes de pasar a recepción", () => {
-    const camino: string[] = [];
-    let clave = "turno_nombre";
-    for (let i = 0; i < 10; i++) {
-      camino.push(clave);
-      const n = nodos.find((x) => x.node_key === clave)!;
-      if (n.node_type === "handoff") break;
-      clave = n.config.next_node_key as string;
-    }
-    expect(camino).toEqual(["turno_nombre", "turno_motivo", "turno_fecha", "turno_aviso", "turno_fin"]);
-    expect(nodos.find((x) => x.node_key === "turno_aviso")!.config.text).toContain("no está confirmado");
+  it("sin agenda, pide el día por texto y avisa que falta confirmar", () => {
+    const nodo = (k: string) => nodos.find((x) => x.node_key === k)!.config;
+    expect((nodo("turno_dia").agenda as { sin_opciones: string }).sin_opciones).toBe("turno_fecha");
+    expect([nodo("turno_fecha").next_node_key, nodo("turno_aviso").next_node_key]).toEqual(["turno_aviso", "turno_fin"]);
+    for (const k of ["turno_aviso", "turno_ok"]) expect(nodo(k).text).toContain("no está confirmado");
   });
 });

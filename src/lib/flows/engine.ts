@@ -33,6 +33,7 @@
  */
 
 import { supabaseAdmin } from "./admin-client";
+import { leerEleccion, opcionesAgenda, reservarTurno, type FilaAgenda } from "@/lib/clinica/agenda";
 import {
   engineSendInteractiveButtons,
   engineSendInteractiveList,
@@ -448,10 +449,48 @@ async function sendButtonsAndSuspend(
   return { outcome: "advanced", node_key: node.node_key };
 }
 
+/** Días u horas libres para una lista de la agenda; vacío si no responde. */
+async function filasDeAgenda(
+  db: AdminClient,
+  run: FlowRunRow,
+  node: FlowNodeRow,
+): Promise<FilaAgenda[]> {
+  const cfg = node.config as unknown as SendListNodeConfig;
+  if (!cfg.agenda) return [];
+  const fijas = cfg.sections.reduce((n, s) => n + s.rows.length, 0);
+  try {
+    return await opcionesAgenda(cfg.agenda.tipo, run.vars, fijas);
+  } catch (err) {
+    await logEvent(db, run.id, "error", node.node_key, {
+      reason: "agenda_no_disponible",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+    return [];
+  }
+}
+
+/** Reserva y deja el resultado en vars para las condiciones que siguen. */
+async function reservarEnAgenda(db: AdminClient, run: FlowRunRow, nodeKey: string): Promise<void> {
+  let resultado: string;
+  try {
+    const { data } = await db.from("contacts").select("phone").eq("id", run.contact_id!).maybeSingle();
+    resultado = await reservarTurno(run.vars, (data as { phone?: string } | null)?.phone ?? "");
+  } catch (err) {
+    resultado = "error";
+    await logEvent(db, run.id, "error", nodeKey, {
+      reason: "agenda_reserva_fallida",
+      detail: err instanceof Error ? err.message : String(err),
+    });
+  }
+  run.vars = { ...run.vars, agenda_resultado: resultado };
+  await db.from("flow_runs").update({ vars: run.vars }).eq("id", run.id);
+}
+
 async function sendListAndSuspend(
   db: AdminClient,
   run: FlowRunRow,
   node: FlowNodeRow,
+  filas: FilaAgenda[] = [],
 ): Promise<{ outcome: "advanced"; node_key: string }> {
   const cfg = node.config as unknown as SendListNodeConfig;
   // See sendButtonsAndSuspend — interpolate every visible string,
@@ -465,13 +504,16 @@ async function sendListAndSuspend(
     buttonLabel: interpolateVars(cfg.button_label, run.vars),
     headerText: interpolateOptionalVars(cfg.header_text, run.vars),
     footerText: interpolateOptionalVars(cfg.footer_text, run.vars),
-    sections: cfg.sections.map((s) => ({
+    sections: cfg.sections.map((s, i) => ({
       title: interpolateOptionalVars(s.title, run.vars),
-      rows: s.rows.map((r) => ({
-        id: r.reply_id,
-        title: interpolateVars(r.title, run.vars),
-        description: interpolateOptionalVars(r.description, run.vars),
-      })),
+      rows: [
+        ...(i === 0 ? filas : []),
+        ...s.rows.map((r) => ({
+          id: r.reply_id,
+          title: interpolateVars(r.title, run.vars),
+          description: interpolateOptionalVars(r.description, run.vars),
+        })),
+      ],
     })),
   });
   await logEvent(db, run.id, "message_sent", node.node_key, {
@@ -762,6 +804,7 @@ async function advanceFromNodeKey(
     if (node.node_type === "condition") {
       const cfg = node.config as unknown as ConditionNodeConfig;
       let branch: "true" | "false";
+      if (cfg.reservar_agenda) await reservarEnAgenda(db, run, node.node_key);
       try {
         branch = (await evaluateConditionNode(db, run, cfg))
           ? "true"
@@ -847,8 +890,14 @@ async function advanceFromNodeKey(
       return { outcome: "advanced" };
     }
     if (node.node_type === "send_list") {
+      const { agenda } = node.config as unknown as SendListNodeConfig;
+      const filas = await filasDeAgenda(db, run, node);
+      if (agenda && filas.length === 0) {
+        currentKey = agenda.sin_opciones;
+        continue;
+      }
       try {
-        await sendListAndSuspend(db, run, node);
+        await sendListAndSuspend(db, run, node, filas);
       } catch (err) {
         await logEvent(db, run.id, "error", node.node_key, {
           reason: "send_list_failed",
@@ -1041,6 +1090,8 @@ export async function dispatchInboundToFlows(
       ownedRunId = null;
     }
 
+    if (input.soloContinuar) return { consumed: false, outcome: "no_match" };
+
     // No active run → look for a flow whose entry trigger matches.
     const flow = await findEntryFlow(
       db,
@@ -1094,12 +1145,19 @@ async function handleReplyForActiveRun(
   //
   // Everything else falls through to the fallback policy below.
   let matched: string | null = null;
+  let elegido: Record<string, unknown> | null = null;
   if (
     message.kind === "interactive_reply" &&
     (currentNode.node_type === "send_buttons" ||
       currentNode.node_type === "send_list")
   ) {
     matched = matchReplyId(currentNode, message.reply_id);
+    if (currentNode.node_type === "send_list") {
+      const cfg = currentNode.config as unknown as SendListNodeConfig;
+      const eleccion = leerEleccion(message.reply_id, cfg.agenda);
+      matched ??= eleccion?.siguiente ?? null;
+      if (matched && eleccion) elegido = { ...run.vars, ...eleccion.vars };
+    }
   } else if (
     message.kind === "text" &&
     currentNode.node_type === "collect_input"
@@ -1122,9 +1180,10 @@ async function handleReplyForActiveRun(
   }
 
   if (matched) {
-    if (!(await claimReplyTransition(db, run, matched))) {
+    if (!(await claimReplyTransition(db, run, matched, elegido ? { vars: elegido } : {}))) {
       return lostReplyRace(db, run, currentNode.node_key);
     }
+    if (elegido) run.vars = elegido;
     const outcome = await advanceFromNodeKey(db, run, matched, nodes);
     return {
       consumed: true,
@@ -1175,7 +1234,7 @@ async function handleReplyForActiveRun(
       if (currentNode.node_type === "send_buttons") {
         await sendButtonsAndSuspend(db, run, currentNode);
       } else if (currentNode.node_type === "send_list") {
-        await sendListAndSuspend(db, run, currentNode);
+        await sendListAndSuspend(db, run, currentNode, await filasDeAgenda(db, run, currentNode));
       } else if (currentNode.node_type === "collect_input") {
         // Customer typed something we couldn't accept (empty after trim,
         // or var_key missing — rare). Re-send the prompt so they try again.

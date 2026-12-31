@@ -23,6 +23,7 @@
  * `node_key`; trigger-scoped use `scope: 'trigger'`.
  */
 
+import type { ListaAgenda } from "@/lib/clinica/agenda";
 import { INTERACTIVE_LIMITS } from "@/lib/whatsapp/meta-api";
 import { getT } from "@/lib/i18n/translate";
 import { AUTO_ADVANCING_NODE_TYPES, MAX_AUTO_ADVANCING_CHAIN } from "./types";
@@ -898,8 +899,11 @@ function outgoingEdges(node: NodeInput): string[] {
     case "send_list": {
       const cfg = node.config as {
         sections?: Array<{ rows?: Array<{ next_node_key?: string }> }>;
+        agenda?: ListaAgenda;
       };
-      const out: string[] = [];
+      const out: string[] = cfg.agenda
+        ? [cfg.agenda.al_elegir_dia, cfg.agenda.al_elegir_hora, cfg.agenda.sin_opciones]
+        : [];
       for (const s of cfg.sections ?? []) {
         for (const r of s.rows ?? []) {
           if (r.next_node_key) out.push(r.next_node_key);

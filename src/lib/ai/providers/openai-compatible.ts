@@ -9,6 +9,7 @@ import {
 } from './shared'
 import { isDeliverableUrl } from '@/lib/webhooks/ssrf'
 import { isBlockedDestinationError, pinnedFetch } from '@/lib/webhooks/pinned-fetch'
+import { TOOL_MAX_OUTPUT_TOKENS, chatWithTools, toolDeadline, type ChatCompletionMessage } from '../tools'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
@@ -89,7 +90,7 @@ export function normalizeOpenAiCompatibleBaseUrl(baseUrl: string): string {
 }
 
 interface OpenAiCompatibleResponse {
-  choices?: { message?: { content?: string } }[]
+  choices?: { message?: ChatCompletionMessage }[]
   usage?: {
     prompt_tokens?: number
     completion_tokens?: number
@@ -100,7 +101,7 @@ interface OpenAiCompatibleResponse {
 export async function generateOpenAiCompatible(
   args: ProviderArgs,
 ): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs, baseUrl } = args
+  const { systemPrompt, messages, timeoutMs, baseUrl, tools } = args
   const endpoint = normalizeOpenAiCompatibleBaseUrl(baseUrl ?? '')
 
   let deliverable = false
@@ -114,6 +115,44 @@ export async function generateOpenAiCompatible(
 
   if (!deliverable) throw blockedUrlError()
 
+  const history = [{ role: 'system', content: systemPrompt }, ...mergeConsecutive(messages)]
+
+  if (tools?.length) {
+    const left = toolDeadline(timeoutMs)
+    return chatWithTools({
+      messages: history,
+      tools,
+      post: async (body) => {
+        const data = await postCompatible(endpoint, args, { ...body, max_tokens: TOOL_MAX_OUTPUT_TOKENS }, left())
+        return { message: data?.choices?.[0]?.message, usage: usageOf(data) }
+      },
+    })
+  }
+
+  const data = await postCompatible(endpoint, args, { messages: history, max_tokens: MAX_OUTPUT_TOKENS }, timeoutMs)
+  const text = data?.choices?.[0]?.message?.content
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI-compatible provider' }), {
+      code: 'empty_response',
+    })
+  }
+  return { text, usage: usageOf(data) }
+}
+
+function usageOf(data: OpenAiCompatibleResponse | null) {
+  return normalizeUsage({
+    prompt: data?.usage?.prompt_tokens,
+    completion: data?.usage?.completion_tokens,
+    total: data?.usage?.total_tokens,
+  })
+}
+
+async function postCompatible(
+  endpoint: string,
+  { apiKey, model }: ProviderArgs,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<OpenAiCompatibleResponse | null> {
   let res: Response
   try {
     res = await pinnedFetch(endpoint, {
@@ -123,11 +162,7 @@ export async function generateOpenAiCompatible(
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'system', content: systemPrompt }, ...mergeConsecutive(messages)],
-        max_tokens: MAX_OUTPUT_TOKENS,
-      }),
+      body: JSON.stringify({ model, ...body }),
       signal: AbortSignal.timeout(timeoutMs),
     }, { allowPrivateHosts: allowedPrivateHosts() })
   } catch (err) {
@@ -137,20 +172,5 @@ export async function generateOpenAiCompatible(
 
   if (!res.ok) throw await providerHttpError('OpenAI-compatible provider', res)
 
-  const data = (await res.json().catch(() => null)) as OpenAiCompatibleResponse | null
-  const text = data?.choices?.[0]?.message?.content
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI-compatible provider' }), {
-      code: 'empty_response',
-    })
-  }
-
-  return {
-    text,
-    usage: normalizeUsage({
-      prompt: data?.usage?.prompt_tokens,
-      completion: data?.usage?.completion_tokens,
-      total: data?.usage?.total_tokens,
-    }),
-  }
+  return (await res.json().catch(() => null)) as OpenAiCompatibleResponse | null
 }

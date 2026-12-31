@@ -7,6 +7,7 @@ import {
   toNetworkError,
   type ProviderArgs,
 } from './shared'
+import { TOOL_MAX_OUTPUT_TOKENS, chatWithTools, toolDeadline, type ChatCompletionMessage } from '../tools'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
@@ -14,7 +15,7 @@ const t = getT('LibErrors')
 const OPENAI_URL = 'https://api.openai.com/v1/chat/completions'
 
 interface OpenAiResponse {
-  choices?: { message?: { content?: string } }[]
+  choices?: { message?: ChatCompletionMessage }[]
   usage?: {
     prompt_tokens?: number
     completion_tokens?: number
@@ -28,8 +29,44 @@ interface OpenAiResponse {
  * in `generateReply`).
  */
 export async function generateOpenAi(args: ProviderArgs): Promise<ProviderResult> {
-  const { apiKey, model, systemPrompt, messages, timeoutMs } = args
+  const { systemPrompt, messages, timeoutMs, tools } = args
+  const history = [{ role: 'system', content: systemPrompt }, ...mergeConsecutive(messages)]
 
+  if (tools?.length) {
+    const left = toolDeadline(timeoutMs)
+    return chatWithTools({
+      messages: history,
+      tools,
+      post: async (body) => {
+        const data = await postOpenAi(args, { ...body, max_completion_tokens: TOOL_MAX_OUTPUT_TOKENS }, left())
+        return { message: data?.choices?.[0]?.message, usage: usageOf(data) }
+      },
+    })
+  }
+
+  const data = await postOpenAi(args, { messages: history, max_completion_tokens: MAX_OUTPUT_TOKENS }, timeoutMs)
+  const text = data?.choices?.[0]?.message?.content
+  if (!text || typeof text !== 'string' || !text.trim()) {
+    throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI' }), {
+      code: 'empty_response',
+    })
+  }
+  return { text, usage: usageOf(data) }
+}
+
+function usageOf(data: OpenAiResponse | null) {
+  return normalizeUsage({
+    prompt: data?.usage?.prompt_tokens,
+    completion: data?.usage?.completion_tokens,
+    total: data?.usage?.total_tokens,
+  })
+}
+
+async function postOpenAi(
+  { apiKey, model }: ProviderArgs,
+  body: Record<string, unknown>,
+  timeoutMs: number,
+): Promise<OpenAiResponse | null> {
   let res: Response
   try {
     res = await fetch(OPENAI_URL, {
@@ -38,14 +75,7 @@ export async function generateOpenAi(args: ProviderArgs): Promise<ProviderResult
         Authorization: `Bearer ${apiKey}`,
         'Content-Type': 'application/json',
       },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          ...mergeConsecutive(messages),
-        ],
-        max_completion_tokens: MAX_OUTPUT_TOKENS,
-      }),
+      body: JSON.stringify({ model, ...body }),
       signal: AbortSignal.timeout(timeoutMs),
     })
   } catch (err) {
@@ -56,17 +86,5 @@ export async function generateOpenAi(args: ProviderArgs): Promise<ProviderResult
     throw await providerHttpError('OpenAI', res)
   }
 
-  const data = (await res.json().catch(() => null)) as OpenAiResponse | null
-  const text = data?.choices?.[0]?.message?.content
-  if (!text || typeof text !== 'string' || !text.trim()) {
-    throw new AiError(t('ai.emptyResponse', { provider: 'OpenAI' }), {
-      code: 'empty_response',
-    })
-  }
-  const usage = normalizeUsage({
-    prompt: data?.usage?.prompt_tokens,
-    completion: data?.usage?.completion_tokens,
-    total: data?.usage?.total_tokens,
-  })
-  return { text, usage }
+  return (await res.json().catch(() => null)) as OpenAiResponse | null
 }

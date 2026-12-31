@@ -1,109 +1,138 @@
 /**
- * Horas libres de la Clínica San Fernando, con las mismas reglas que la
- * agenda de la plataforma (odonto-san-fer-pro): bloques de 30 minutos, un
- * solo consultorio para todas las doctoras y horarios especiales por fecha.
+ * Agenda de la Clínica San Fernando para el menú de WhatsApp.
  *
- * Solo calcula: no lee ni escribe en ninguna base de datos. Un turno ocupado
- * se representa sin nombre de paciente, porque aquí no hace falta.
+ * El bot no lee tablas de la plataforma: solo llama a las dos funciones de
+ * `clinica/agenda-bot.sql`, que calculan las horas libres y crean el turno sin
+ * confirmar. Todas las reglas (horario, duración, feriados) viven allí.
  */
-const BLOQUE_MIN = 30;
-const ZONA = "America/Asuncion";
+const MAX_FILAS = 10; // tope de WhatsApp por lista
+const HORAS_POR_PAGINA = 8;
+const ESPERA_MS = 6000;
 
-/** Índice = día de la semana (0 = domingo). null = cerrado. */
-const HORARIO: ReadonlyArray<{ ini: string; fin: string } | null> = [
-  null,
-  { ini: "08:00", fin: "19:00" },
-  { ini: "08:00", fin: "19:00" },
-  { ini: "08:00", fin: "19:00" },
-  { ini: "08:00", fin: "19:00" },
-  { ini: "08:00", fin: "19:00" },
-  { ini: "08:00", fin: "13:00" },
-];
-
-export interface TurnoOcupado {
-  /** HH:MM o HH:MM:SS */
-  hora: string;
-  duracionMin: number;
-}
-
-export interface ConsultaHoras {
+export interface HoraLibre {
   /** AAAA-MM-DD */
   fecha: string;
-  duracionMin: number;
-  ocupados: TurnoOcupado[];
-  /** Horarios especiales de esa fecha (tabla horarios_extra). */
-  extras?: string[];
-  /** Fechas AAAA-MM-DD en que no se atiende. */
-  cerrados?: string[];
-  ahora?: Date;
-  /** Margen mínimo entre el pedido y el turno. */
-  antelacionMin?: number;
+  /** HH:MM */
+  hora: string;
 }
 
-const aMin = (hora: string) => {
-  const [h, m] = hora.split(":").map(Number);
-  return h * 60 + m;
+/** Marca una lista del menú cuyas filas salen de la agenda. */
+export interface ListaAgenda {
+  tipo: "dias" | "horas";
+  al_elegir_dia: string;
+  al_elegir_hora: string;
+  /** Paso al que se va si no hay nada que ofrecer o la agenda no responde. */
+  sin_opciones: string;
+}
+
+export interface FilaAgenda {
+  id: string;
+  title: string;
+  description?: string;
+}
+
+export type ResultadoReserva = "ok" | "ocupado" | "limite";
+type Vars = Record<string, unknown>;
+
+const TRATAMIENTOS: Record<string, string> = {
+  consulta: "Consulta y evaluación",
+  limpieza: "Limpieza y profilaxis",
+  ortodoncia: "Control de ortodoncia",
 };
 
-const aHora = (min: number) =>
-  `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
+export const TRATAMIENTOS_AGENDA: string[] = Object.values(TRATAMIENTOS);
 
-function diaSemana(fecha: string): number | null {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(fecha)) return null;
+const texto = (v: unknown) => (typeof v === "string" ? v : "");
+
+async function llamar(funcion: string, datos: Record<string, unknown>): Promise<unknown> {
+  const url = process.env.CLINICA_SUPABASE_URL;
+  const publica = process.env.CLINICA_SUPABASE_ANON_KEY;
+  const clave = process.env.CLINICA_BOT_CLAVE;
+  if (!url || !publica || !clave) throw new Error("agenda sin configurar");
+  const r = await fetch(`${url}/rest/v1/rpc/${funcion}`, {
+    method: "POST",
+    headers: { apikey: publica, "Content-Type": "application/json" },
+    body: JSON.stringify({ p_clave: clave, ...datos }),
+    signal: AbortSignal.timeout(ESPERA_MS),
+    cache: "no-store",
+  });
+  // Sin el cuerpo de la respuesta: podría acabar en el registro de eventos.
+  if (!r.ok) throw new Error(`agenda: ${funcion} respondió ${r.status}`);
+  return r.json();
+}
+
+export function fechaLegible(fecha: string, formato: "corto" | "largo" = "largo"): string {
   const d = new Date(`${fecha}T00:00:00Z`);
-  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== fecha) return null;
-  return d.getUTCDay();
+  const parte = (o: Intl.DateTimeFormatOptions) =>
+    new Intl.DateTimeFormat("es", { timeZone: "UTC", ...o }).format(d).replace(".", "");
+  const semana = parte({ weekday: "long" });
+  const mes = parte({ month: formato === "largo" ? "long" : "short" });
+  const dia = `${semana[0].toUpperCase()}${semana.slice(1)} ${d.getUTCDate()}`;
+  return formato === "largo" ? `${dia} de ${mes}` : `${dia} ${mes}`;
 }
 
-/** Fecha y minuto del día en Paraguay, aunque el servidor esté en otra zona. */
-export function momentoEnParaguay(instante: Date): { fecha: string; minuto: number } {
-  const partes = Object.fromEntries(
-    new Intl.DateTimeFormat("en-CA", {
-      timeZone: ZONA,
-      hourCycle: "h23",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-      hour: "2-digit",
-      minute: "2-digit",
-    })
-      .formatToParts(instante)
-      .map((p) => [p.type, p.value]),
-  );
-  return {
-    fecha: `${partes.year}-${partes.month}-${partes.day}`,
-    minuto: Number(partes.hour) * 60 + Number(partes.minute),
-  };
-}
-
-export function horasLibres(consulta: ConsultaHoras): string[] {
-  const { fecha, duracionMin, ocupados, extras = [], cerrados = [], antelacionMin = 60 } = consulta;
-  const dia = diaSemana(fecha);
-  if (dia === null || !(duracionMin > 0) || cerrados.includes(fecha)) return [];
-
-  const hoy = momentoEnParaguay(consulta.ahora ?? new Date());
-  if (fecha < hoy.fecha) return [];
-
-  const bloques = new Set(extras.map(aMin));
-  const horario = HORARIO[dia];
-  if (horario) {
-    for (let m = aMin(horario.ini); m < aMin(horario.fin); m += BLOQUE_MIN) bloques.add(m);
+/** Filas para la lista; `fijas` son las que el menú ya trae y ocupan lugar. */
+export function filasAgenda(
+  tipo: ListaAgenda["tipo"],
+  libres: HoraLibre[],
+  vars: Vars,
+  fijas: number,
+): FilaAgenda[] {
+  if (tipo === "dias") {
+    const porDia = new Map<string, number>();
+    for (const l of libres) porDia.set(l.fecha, (porDia.get(l.fecha) ?? 0) + 1);
+    return [...porDia].slice(0, MAX_FILAS - fijas).map(([fecha, n]) => ({
+      id: `ag:d:${fecha}`,
+      title: fechaLegible(fecha, "corto"),
+      description: n === 1 ? "Queda 1 hora" : `${n} horas disponibles`,
+    }));
   }
+  const fecha = texto(vars.agenda_fecha);
+  const horas = libres.filter((l) => l.fecha === fecha).map((l) => l.hora);
+  const pedido = Number(vars.agenda_desde) || 0;
+  const desde = pedido < horas.length ? pedido : 0;
+  const resto = horas.slice(desde);
+  const caben = MAX_FILAS - fijas;
+  const visibles = resto.length <= caben ? resto : resto.slice(0, Math.min(HORAS_POR_PAGINA, caben - 1));
+  const filas: FilaAgenda[] = visibles.map((h) => ({ id: `ag:h:${fecha}:${h}`, title: h }));
+  if (visibles.length < resto.length) {
+    filas.push({ id: `ag:p:${fecha}:${desde + visibles.length}`, title: "➡️ Más horas" });
+  }
+  return filas;
+}
 
-  const libre = (ini: number) => {
-    // El turno entero debe caber en horario de atención, no solo su inicio.
-    for (let m = ini; m < ini + duracionMin; m += BLOQUE_MIN) {
-      if (!bloques.has(m)) return false;
-    }
-    return !ocupados.some((o) => {
-      const desde = aMin(o.hora);
-      return ini < desde + o.duracionMin && desde < ini + duracionMin;
-    });
-  };
+export async function horasLibres(tratamiento: string): Promise<HoraLibre[]> {
+  return (await llamar("bot_horas_libres", { p_tratamiento: tratamiento })) as HoraLibre[];
+}
 
-  return [...bloques]
-    .filter((m) => fecha !== hoy.fecha || m >= hoy.minuto + antelacionMin)
-    .filter(libre)
-    .sort((a, b) => a - b)
-    .map(aHora);
+export async function opcionesAgenda(tipo: ListaAgenda["tipo"], vars: Vars, fijas: number) {
+  return filasAgenda(tipo, await horasLibres(texto(vars.motivo)), vars, fijas);
+}
+
+/**
+ * Lee lo que el paciente tocó. Devuelve los datos a guardar y, si la fila
+ * salió de la agenda, el paso siguiente. `null` = no es una opción nuestra.
+ */
+export function leerEleccion(id: string, lista?: ListaAgenda): { vars: Vars; siguiente?: string } | null {
+  const t = /^ag:t:(\w+)$/.exec(id);
+  if (t && Object.hasOwn(TRATAMIENTOS, t[1])) return { vars: { motivo: TRATAMIENTOS[t[1]] } };
+  const m = /^ag:([dhp]):(\d{4}-\d{2}-\d{2})(?::(\d{2}:\d{2}|\d{1,2}))?$/.exec(id);
+  if (!m || !lista) return null;
+  const [, clase, fecha, extra] = m;
+  const base = { agenda_fecha: fecha, fecha_texto: fechaLegible(fecha) };
+  if (clase === "h" && extra?.includes(":")) {
+    return { vars: { ...base, agenda_hora: extra }, siguiente: lista.al_elegir_hora };
+  }
+  if (clase === "h") return null;
+  return { vars: { ...base, agenda_desde: clase === "p" ? Number(extra) || 0 : 0 }, siguiente: lista.al_elegir_dia };
+}
+
+export async function reservarTurno(vars: Vars, telefono: string): Promise<ResultadoReserva> {
+  return (await llamar("bot_reservar", {
+    p_fecha: texto(vars.agenda_fecha),
+    p_hora: texto(vars.agenda_hora),
+    p_paciente: texto(vars.nombre),
+    p_telefono: telefono,
+    p_tratamiento: texto(vars.motivo),
+  })) as ResultadoReserva;
 }

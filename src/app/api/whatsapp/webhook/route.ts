@@ -26,7 +26,7 @@ import { isSignedByAccountApp } from '@/lib/whatsapp/app-binding'
 import { readCappedBody } from '@/lib/whatsapp/webhook-body'
 import { resumeAwaitingReply, runAutomationsForTrigger } from '@/lib/automations/engine'
 import { dispatchInboundToFlows } from '@/lib/flows/engine'
-import { dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
+import { atiendeLaAsistente, dispatchInboundToAiReply } from '@/lib/ai/auto-reply'
 import { dispatchWebhookEvent } from '@/lib/webhooks/deliver'
 import {
   applyBroadcastRecipientStatus,
@@ -871,6 +871,10 @@ async function processMessage(
             meta_message_id: message.id,
           },
     isFirstInboundMessage,
+    // Con la recepcionista de IA encendida, el menú queda de respaldo.
+    soloContinuar:
+      !interactiveReplyId &&
+      (await atiendeLaAsistente(accountId, contentText ?? message.text?.body ?? '')),
   })
   const flowConsumed = flowResult.consumed
 

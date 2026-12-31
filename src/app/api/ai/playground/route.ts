@@ -3,6 +3,7 @@ import { requireRole, toErrorResponse } from '@/lib/auth/account'
 import { checkRateLimit, rateLimitResponse, RATE_LIMITS } from '@/lib/rate-limit'
 import { loadAiConfig } from '@/lib/ai/config'
 import { retrieveKnowledge } from '@/lib/ai/knowledge'
+import { agendaConfigurada, componerSalida, crearAsistente, promptAsistente } from '@/lib/clinica/asistente'
 import { generateReply } from '@/lib/ai/generate'
 import { buildSystemPrompt } from '@/lib/ai/defaults'
 import { latestUserMessage } from '@/lib/ai/query'
@@ -81,6 +82,23 @@ export async function POST(request: Request) {
       config,
       latestUserMessage(messages),
     )
+    if (agendaConfigurada()) {
+      // Prueba de la recepcionista: ve la agenda real, pero no anota turnos.
+      const asistente = crearAsistente('', { simular: true })
+      const r = await generateReply({
+        config,
+        systemPrompt: promptAsistente({
+          indicaciones: config.systemPrompt,
+          conocimientos: knowledge,
+          nombreContacto: null,
+        }),
+        messages,
+        tools: asistente.herramientas,
+      })
+      const salida = componerSalida({ estado: asistente.estado, texto: r.text, pidioDerivar: r.handoff, mensajes: messages })
+      return NextResponse.json({ reply: salida.texto, handoff: Boolean(salida.derivar) })
+    }
+
     const systemPrompt = buildSystemPrompt({
       userPrompt: config.systemPrompt,
       mode: 'auto_reply',

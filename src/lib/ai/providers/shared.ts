@@ -1,4 +1,5 @@
 import { AiError, type AiUsage, type ChatMessage } from '../types'
+import type { AiTool } from '../tools'
 import { getT } from '@/lib/i18n/translate'
 
 const t = getT('LibErrors')
@@ -15,6 +16,9 @@ export interface ProviderArgs {
   timeoutMs: number
   /** Custom OpenAI-compatible base URL; omitted for native providers. */
   baseUrl?: string | null
+  /** Con herramientas, el modelo puede consultarlas antes de contestar. El
+   *  texto puede venir vacío: quien las pasa decide qué hacer. */
+  tools?: AiTool[]
 }
 
 /**

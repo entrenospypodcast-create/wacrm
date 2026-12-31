@@ -18,6 +18,8 @@
  * references in JSONB.
  */
 
+import type { ListaAgenda } from "@/lib/clinica/agenda";
+
 // ============================================================
 // Node configs (discriminated union by node_type)
 // ============================================================
@@ -66,6 +68,8 @@ export interface SendListNodeConfig {
       next_node_key: string;
     }>;
   }>;
+  /** Clínica: antepone a las filas fijas los días u horas libres de la agenda. */
+  agenda?: ListaAgenda;
 }
 
 /**
@@ -164,6 +168,8 @@ export interface ConditionNodeConfig {
   true_next: string;
   /** Node to advance to when it evaluates false. */
   false_next: string;
+  /** Clínica: antes de evaluar, reserva el turno y guarda el resultado en vars.agenda_resultado. */
+  reservar_agenda?: boolean;
 }
 
 export interface SetTagNodeConfig {
@@ -343,6 +349,8 @@ export interface DispatchInboundInput {
   contactId: string;
   conversationId: string;
   message: ParsedInbound;
+  /** Sigue un menú ya abierto, pero no abre otro: atiende la IA. */
+  soloContinuar?: boolean;
 }
 
 export interface DispatchInboundResult {

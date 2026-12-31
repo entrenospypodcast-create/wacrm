@@ -63,24 +63,42 @@ it("no contesta dos veces el mismo mensaje", async () => {
   await mandar("Hola", "c1", { metaMessageId: "igual" });
   expect(h.enviados).toHaveLength(1);
 });
-it("calla mientras atiende una persona y vuelve después", async () => {
+it("no se cruza con quien está escribiendo y vuelve a los 15 minutos", async () => {
   await mandar("quiero hablar con una persona");
   expect(h.tables.flow_runs[0].status).toBe("handed_off");
   h.enviados = [];
-  await mandar("es por el precio de un implante");
+  await mandar("es por lo que me dijeron la otra vez");
   expect(h.enviados).toEqual([]);
   h.tables.messages.push({ conversation_id: "v-c1", sender_type: "agent", created_at: ahora.toISOString() });
   await mandar("Hola");
   await mandar("quiero un turno");
   expect(h.enviados).toEqual([]);
-  pasar(13);
+  pasar(0.3);
   await mandar("Hola");
   expect(h.enviados).toHaveLength(1);
+});
+it("vuelve a atender si recepción cierra el chat o si el bot ya había retomado", async () => {
+  h.tables.messages.push({ conversation_id: "v-c1", sender_type: "agent", created_at: ahora.toISOString() });
+  await mandar("Hola");
+  expect(h.enviados).toEqual([]);
+  await mandar("Hola", "c1", { estabaCerrada: true });
+  expect(h.enviados).toHaveLength(1);
+  pasar(1);
+  h.tables.messages.push({ conversation_id: "v-c1", sender_type: "bot", created_at: ahora.toISOString() });
+  await mandar("quiero un turno");
+  expect(h.enviados).toHaveLength(2);
+  pasar(1);
+  h.tables.messages.push({ conversation_id: "v-c1", sender_type: "agent", created_at: ahora.toISOString() });
+  await mandar("limpieza");
+  expect(h.enviados).toHaveLength(2);
 });
 it("derivado y sin respuesta de nadie, un saludo lo retoma", async () => {
   await mandar("quiero hablar con una persona");
   await mandar("Hola");
   expect(ultimo()).toContain("Hola");
+  await mandar("quiero hablar con una persona");
+  await mandar("a que hora abren?"); // derivado, pero sigue contestando lo que sabe
+  expect(ultimo()).toContain("lunes a viernes");
 });
 it("un solo seguimiento, en horario, y nunca a quien lo rechazó", async () => {
   await mandar("quiero un turno");

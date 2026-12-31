@@ -827,6 +827,7 @@ async function processMessage(
   // separate conditional statement rather than a `status` field on the
   // update above so the write can be gated on the row's CURRENT status in
   // SQL — see the helper for why that matters.
+  const estabaCerrada = conversation.status === 'closed'
   await reopenClosedConversation(supabaseAdmin(), conversation)
 
   // If this contact was a recent broadcast recipient, flag the reply
@@ -861,6 +862,7 @@ async function processMessage(
     texto: contentText ?? message.text?.body ?? '',
     tipo: message.type,
     metaMessageId: message.id,
+    estabaCerrada,
   })
   const flowResult = porReglas ?? await dispatchInboundToFlows({
     accountId,

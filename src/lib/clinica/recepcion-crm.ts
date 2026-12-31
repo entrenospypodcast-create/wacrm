@@ -17,7 +17,9 @@ interface Opciones { recepcion?: boolean; turno_confirmado?: boolean; seguimient
 interface Flujo { id: string; user_id: string; trigger_config: Opciones | null }
 interface Corrida { id: string; status: string; vars: Record<string, unknown> | null; transition_seq: number | null; ended_at: string | null; started_at: string }
 
-const PAUSA_HUMANA_MS = 12 * 36e5;
+/** El bot atiende las 24 horas: solo espera mientras alguien del equipo está escribiendo. */
+const CHARLA_HUMANA_MS = 15 * 6e4;
+const DERIVADO_MS = 12 * 36e5;
 const ETIQUETA_BAJA = "No enviar mensajes";
 const PREFIJO = "Estado: ";
 const COLORES: Partial<Record<EstadoCrm, string>> = {
@@ -32,6 +34,8 @@ export interface Entrada {
   texto: string;
   tipo: string;
   metaMessageId: string;
+  /** Recepción había cerrado el chat: el bot vuelve a atender. */
+  estabaCerrada?: boolean;
 }
 
 const anotarError = (donde: string, err: unknown) =>
@@ -42,12 +46,12 @@ async function flujoDe(db: Db, accountId: string): Promise<Flujo | null> {
   return ((data ?? []) as Flujo[]).find((f) => f.trigger_config?.recepcion === true) ?? null;
 }
 
-/** ¿Una persona del equipo escribió en este chat hace poco? */
-async function atiendePersona(db: Db, conversationId: string, ahora: Date): Promise<boolean> {
-  const { data } = await db.from("messages").select("created_at").eq("conversation_id", conversationId)
-    .eq("sender_type", "agent").order("created_at", { ascending: false }).limit(1);
-  const ultimo = (data as { created_at: string }[] | null)?.[0]?.created_at;
-  return Boolean(ultimo) && ahora.getTime() - Date.parse(ultimo!) < PAUSA_HUMANA_MS;
+/** ¿Lo último que se le contestó a este paciente lo escribió una persona, hace poco? */
+async function atiendePersona(db: Db, conversationId: string, ahora: Date, ventana = CHARLA_HUMANA_MS): Promise<boolean> {
+  const { data } = await db.from("messages").select("created_at, sender_type").eq("conversation_id", conversationId)
+    .in("sender_type", ["agent", "bot"]).order("created_at", { ascending: false }).limit(1);
+  const ultimo = (data as { created_at: string; sender_type: string }[] | null)?.[0];
+  return ultimo?.sender_type === "agent" && ahora.getTime() - Date.parse(ultimo.created_at) < ventana;
 }
 
 async function etiquetar(db: Db, accountId: string, userId: string, contactId: string, nombre: string, color = "#3b82f6") {
@@ -116,7 +120,7 @@ export async function atenderPorReglas(e: Entrada, ahora = new Date()): Promise<
     flujo = await flujoDe(db, e.accountId);
     if (!flujo) return null;
     if (e.tipo === "reaction") return { consumed: true, outcome: "no_match" };
-    if (await atiendePersona(db, e.conversationId, ahora)) return { consumed: true, outcome: "no_match" };
+    if (!e.estabaCerrada && await atiendePersona(db, e.conversationId, ahora)) return { consumed: true, outcome: "no_match" };
     const { data: contacto } = await db.from("contacts").select("phone").eq("id", e.contactId).maybeSingle();
     const telefono = (contacto as { phone?: string } | null)?.phone ?? "";
     const { fecha: hoy } = relojParaguay(ahora);
@@ -135,9 +139,9 @@ export async function atenderPorReglas(e: Entrada, ahora = new Date()): Promise<
       }
       const ultima = corridas[0];
       const i = leerIntencion(e.texto);
-      if (!activa && ultima?.status === "handed_off" && ahora.getTime() - Date.parse(ultima.ended_at ?? "") < PAUSA_HUMANA_MS) {
-        // Ya está con recepción: solo se retoma si el paciente vuelve a empezar.
-        if (!["saludo", "menu", "turno", "urgencia", "urgencia_grave"].includes(i ?? "")) return { consumed: true, outcome: "no_match" };
+      if (!activa && !e.estabaCerrada && ultima?.status === "handed_off" && ahora.getTime() - Date.parse(ultima.ended_at ?? "") < DERIVADO_MS) {
+        // Lo que cuenta para recepción se deja en el chat; lo que el bot sabe contestar, lo contesta.
+        if (!i || i === "ok") return { consumed: true, outcome: "no_match" };
       }
       const guardado = (activa ?? ultima)?.vars as Partial<Estado> | null | undefined;
       const previo: Estado | null = activa && guardado?.paso
@@ -214,7 +218,7 @@ export async function enviarSeguimientos(db: Db, ahora = new Date()): Promise<nu
       for (const c of (filas ?? []) as { id: string; vars: Estado; transition_seq: number | null; last_advanced_at: string; contact_id: string; conversation_id: string }[]) {
         const pasadas = (ahora.getTime() - Date.parse(c.last_advanced_at)) / 36e5;
         if (pasadas < horas || pasadas > 23 || !c.vars?.paso || !enProcesoDeTurno(c.vars) || c.vars.seguimiento) continue;
-        if (await atiendePersona(db, c.conversation_id, ahora)) continue;
+        if (await atiendePersona(db, c.conversation_id, ahora, DERIVADO_MS)) continue;
         if (baja) {
           const { data: tiene } = await db.from("contact_tags").select("id").eq("contact_id", c.contact_id).eq("tag_id", baja).limit(1);
           if (tiene?.length) continue;

@@ -92,6 +92,17 @@ export function precioDe(t: Tratamiento, c: Catalogo): string | null {
   return (c.precios.find((p) => normalizar(p.nombre) === n) ?? c.precios.find((p) => leerTratamiento(p.nombre, c)?.nombre === t.nombre))?.precio ?? null;
 }
 
+export const EDAD_MINIMA = 12;
+const POR_EDAD = `Atendemos pacientes a partir de los ${EDAD_MINIMA} años 😊.`;
+/** Lo que la clínica ya confirmó (31/12/2026). El documento «Preguntas» del CRM lo reemplaza. */
+const CONFIRMADAS: Record<string, string> = {
+  "Niños": POR_EDAD,
+  "Edad": POR_EDAD,
+  "Seguro": "Por el momento no trabajamos con seguros. Podés pagar en efectivo, con tarjeta de débito o crédito, por transferencia o en cuotas 😊.",
+  "Factura": "Sí, entregamos factura 😊.",
+  "Profesionales": "Sí, además de la Dra. Morínigo atienden otros profesionales en la clínica 😊. Los turnos que se piden por acá son con la Dra. Morínigo; si preferís a otro profesional, te ayuda recepción.",
+};
+
 /** Preguntas frecuentes de la lista de la clínica. La respuesta la escribe la clínica; sin ella, contesta recepción. */
 const PREGUNTAS: [string, RegExp][] = [
   ["Primera consulta", /que (\w+ ){0,3}(llevar|traer)\b/],
@@ -101,7 +112,8 @@ const PREGUNTAS: [string, RegExp][] = [
   ["Embarazo", /\bembaraz\w+/],
   ["Radiografías", /\b(radiografias?|rayos x|panoramica)\b/],
   ["Recordatorios", /\brecuerdan\b|\brecordatorios?\b/],
-  ["Profesionales", /quienes son (\w+ ){0,2}doctor\w*|\bespecialistas?\b|\b(hay|tienen|tenes) (\w+ )?(ortodoncista|cirujan[oa]|endodoncista)|\bcirujan[oa]\b|quien (realiza|hace|pone|coloca)\b|elegir (\w+ )?(doctora?|profesional|dentista)|mism[oa] (profesional|doctora?|dentista)|(que|cuales|cuantos) (\w+ ){0,2}(odontolog[oa]s?|doctor[ae]s|dentistas|profesionales)/],
+  ["Especialistas", /\bespecialistas?\b|\b(hay|tienen|tenes) (\w+ )?(ortodoncista|cirujan[oa]|endodoncista)|\bcirujan[oa]\b|quien (realiza|hace|pone|coloca)\b|elegir (\w+ )?(doctora?|profesional|dentista)|mism[oa] (profesional|doctora?|dentista)/],
+  ["Profesionales", /quienes son (\w+ ){0,2}doctor\w*|\botr[oa]s? (doctor\w*|profesional\w*|dentistas?|odontolog\w+)|mas (doctor\w+|profesionales|dentistas)|(que|cuales|cuantos) (\w+ ){0,2}(odontolog[oa]s?|doctor[ae]s|dentistas|profesionales)/],
   ["Seguro", /(?<!\b(estoy|muy|es|casi) )\bseguros?\b(?! que|$)|\b(con|acepta\w*|tienen|mi|algun) (\w+ )?seguros?\b|\b(prepaga|ips|obra social|convenios?|coberturas?)\b|planes dentales/],
   ["Duración", /cuanto (\w+ )?(dura|tarda|demora)\b|cuanto tiempo (\w+ )?(dura|lleva|tarda|demora)/],
   ["Acompañantes", /\bacompana\w+|ir con (mi|alguien)/],
@@ -122,5 +134,5 @@ export function leerPregunta(texto: string, c: Catalogo): { nombre: string; resp
   const t = corregir(texto);
   const conocida = PREGUNTAS.find(([, r]) => r.test(t))?.[0];
   const escrita = c.preguntas?.find((p) => (conocida ? normalizar(p.nombre) === normalizar(conocida) : new RegExp(`(^|\\W)${literal(p.nombre)}(\\W|$)`).test(t)));
-  return escrita ?? (conocida ? { nombre: conocida } : null);
+  return escrita ?? (conocida ? { nombre: conocida, respuesta: CONFIRMADAS[conocida] } : null);
 }

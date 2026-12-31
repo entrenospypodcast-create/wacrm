@@ -119,6 +119,16 @@ export const leDuele = (texto: string) => /\b(me|le) duelen?\b|\bdolor\b/.test(c
 export const partes = (texto: string) =>
   texto.split(/[,.;¿?¡!\n]+|\s(?:y|e|tambi[eé]n|adem[aá]s)\s/i).map((p) => p.trim()).filter(Boolean);
 
+const CHICO = "(hij[oa]s?|hijit[oa]s?|nen[ea]s?|nin[oa]s?|bebes?|niet[oa]s?|nietit[oa]s?|sobrin[oa]s?|hermanit[oa]s?|criaturas?)";
+export const hablaDeUnChico = (texto: string) => new RegExp(`\\b${CHICO}\\b`).test(corregir(texto));
+/** El paciente del que habla no llega a la edad mínima: «mi hija de 5 años», «tiene 8 meses». */
+export function esMenorDe(minima: number, texto: string): boolean {
+  const t = corregir(texto).replace(new RegExp(`\\b(${NUMEROS.slice(1).join("|")})(?= (anos?|anitos|meses|mes)\\b)`, "g"), (n) => String(NUMEROS.indexOf(n)));
+  const m = new RegExp(`\\b${CHICO}\\b(?:(?! hace ).)*? (\\d{1,2}) (anos?|anitos|mes|meses)\\b`).exec(t)?.slice(2) ?? /\b(?:tiene|cumplio|de) (\d{1,2}) (anos?|anitos|mes|meses)$/.exec(t)?.slice(1);
+  if (m) return m[1].startsWith("mes") || Number(m[0]) < minima;
+  return /\b(mi|un|una|el|la) bebe\b/.test(t);
+}
+
 /** «Quiero una limpieza» pide turno; «quiero saber de la limpieza», no. */
 export const quiereHacerse = (texto: string) =>
   /\b(quiero|quisiera|necesito|me gustaria|para)\b/.test(corregir(texto).replace("para dormir", "")) &&

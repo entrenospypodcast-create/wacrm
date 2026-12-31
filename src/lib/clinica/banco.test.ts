@@ -670,7 +670,7 @@ describe("banco de frases de la clínica", () => {
     const mal: string[] = [];
     for (const f of BANCO.FRECUENTE) {
       const r = await conversar(null, f, servicios);
-      if (!r.respuestas[0].texto.includes("te la responda recepción")) mal.push(`${f} → ${r.respuestas[0].texto}`);
+      if (!/te la responda recepción|a partir de los 12 años|no trabajamos con seguros|entregamos factura|otros profesionales/.test(r.respuestas[0].texto)) mal.push(`${f} → ${r.respuestas[0].texto}`);
     }
     expect(mal).toEqual([]);
     const catalogo = armarCatalogo([{ title: "Preguntas frecuentes", content: "Niños: Sí, atendemos niños.\nFactura: Entregamos factura legal.\nWifi: Tenemos wifi." }], HOY);

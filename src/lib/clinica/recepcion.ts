@@ -1,7 +1,7 @@
 import { fechaLegible, type HoraLibre, type ResultadoReserva } from "./agenda";
-import { CONSULTA, leerPregunta, leerTratamiento, porAveriguar, precioDe, type Catalogo } from "./catalogo";
+import { CONSULTA, EDAD_MINIMA, leerPregunta, leerTratamiento, porAveriguar, precioDe, type Catalogo } from "./catalogo";
 import {
-  afirma, corregir, diasDeLaSemana, diaSemana, esPregunta, nombraSemana, leerDia, leerFranja, leerHora, leDuele, leerIntencion, niega, partes, pideOtras, quiereHacerse, saludaYPregunta,
+  afirma, corregir, diasDeLaSemana, diaSemana, esMenorDe, esPregunta, hablaDeUnChico, nombraSemana, leerDia, leerFranja, leerHora, leDuele, leerIntencion, niega, partes, pideOtras, quiereHacerse, saludaYPregunta,
   type Franja, type Intencion,
 } from "./entender";
 import { TELEFONO_CLINICA } from "./instrucciones";
@@ -90,7 +90,7 @@ const MANANA = "Por la mañana";
 const TARDE = "Por la tarde";
 const OPCIONES_DOLOR = ["Es muy intenso", "Hinchazón o sangrado", PEDIR];
 /** Preguntas que, sin respuesta cargada, van a recepción aunque nombren otra cosa. */
-const SIEMPRE_RECEPCION = ["Promociones", "Duración", "Profesionales", "Recordatorios"];
+const SIEMPRE_RECEPCION = ["Promociones", "Duración", "Profesionales", "Especialistas", "Recordatorios"];
 /** Lo que se puede contestar junto con otra cosa del mismo mensaje. */
 const JUNTABLES: Intencion[] = ["pagos", "precio", "horarios", "ubicacion", "profesional", "telefono"];
 const PASOS_DE_TURNO: Paso[] = ["tratamiento", "dia", "franja", "hora", "mismo", "nombre"];
@@ -385,14 +385,14 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       case "ubicacion":
         return decir(`¡Por supuesto! 😊 📍 Estamos en ${DIRECCION}.\n\n🗺️ Cómo llegar: ${MAPA}\n\n🕗 ${HORARIO}`, ofrecer);
       case "pagos": {
-        const otra = /\b(debito|qr|cuotas|partes|giros?|financ\w+)\b/.exec(corregir(dicho))?.[0];
+        const otra = /\b(qr|giros?|cuantas cuotas|sin interes(es)?|tigo money|billetera)\b/.exec(corregir(dicho))?.[0];
         if (otra) avisar(`Pregunta del paciente: ${dicho.trim().slice(0, 120)}`);
-        return decir(`¡Claro! 😊 Podés pagar en efectivo, con tarjeta de crédito, por transferencia o con créditos personales.${otra ? " Por lo que me preguntás puntualmente, te lo confirma recepción." : ""} 💳`, ofrecer);
+        return decir(`¡Claro! 😊 Podés pagar en efectivo, con tarjeta de débito o crédito, por transferencia bancaria o con un plan de pagos en cuotas. También hay créditos personales.${otra ? " Por lo que me preguntás puntualmente, te lo confirma recepción." : ""} 💳`, ofrecer);
       }
       case "miedo":
         return decir("Te entiendo perfectamente ❤️. A muchas personas les pasa lo mismo, y queremos que te sientas tranquilo/a desde el primer momento. Podés empezar con una consulta y contarle al profesional lo que te preocupa, con calma.", ofrecer);
       case "caro":
-        return decir("Te entiendo. Si querés, podemos consultar las alternativas de pago disponibles en la clínica. Trabajamos con efectivo, tarjetas de crédito, transferencia y créditos personales.", ofrecer);
+        return decir("Te entiendo. Si querés, podemos consultar las alternativas de pago disponibles en la clínica. Trabajamos con efectivo, tarjetas de débito y crédito, transferencia y planes de pago en cuotas.", ofrecer);
       case "robot":
         return decir("Soy la recepcionista virtual de la clínica 😊. Te puedo ayudar con turnos y consultas, y si preferís hablar con una persona, te paso con recepción.", ofrecer);
       case "medicacion":
@@ -570,8 +570,16 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
   }
   const frecuente = !i || ["precio", "profesional", "telefono", "tratamientos", "horarios", "solo_consulta", "disponibilidad", "mi_turno"].includes(i) ? leerPregunta(texto, s.catalogo) : null;
   const sinRespuesta = Boolean(frecuente && !frecuente.respuesta && (!i || SIEMPRE_RECEPCION.includes(frecuente.nombre)));
-  if (frecuente?.respuesta) i = "frecuente";
+  // «¿Cuánto sale la limpieza para niños?» sigue siendo un precio, y «¿hay turno para mi nene?», un turno.
+  if (frecuente?.respuesta && (frecuente.nombre === "Promociones" || (i !== "precio" && i !== "disponibilidad"))) i = "frecuente";
   if (i === "urgencia_grave" || i === "urgencia") return urgencia(i === "urgencia_grave");
+
+  if (esMenorDe(EDAD_MINIMA, texto) && i !== "persona" && i !== "queja" && i !== "baja" && i !== "cancelar" && i !== "mi_turno") {
+    const conTurno = enProcesoDeTurno(e);
+    limpiarTurno();
+    decir(`Atendemos a partir de los ${EDAD_MINIMA} años, así que por ahora no podemos darle un turno acá.${i === "dolor" || leDuele(texto) ? " Si tiene dolor, conviene que lo vea cuanto antes un odontopediatra o un centro de salud." : " Para su edad, lo ideal es un odontopediatra."}${conTurno ? " No dejé ningún turno guardado." : ""}`, [RECEPCION]);
+    return saludar();
+  }
 
   // Lo que se estaba preguntando va antes que las palabras clave.
   const cortesia = /^((muchas )?gracias( por \w+( \w+)?)?|ok|okey|dale|listo|perfecto|genial|bueno|esta bien|chau|adios|nos vemos|hasta luego)$/.test(corregir(texto));
@@ -798,7 +806,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
     }
     if (entendio && (leerDia(texto, s.hoy) || leerHora(texto))) return avanzar();
     if (e.paso === "tratamiento" && /^(es |ser[ií]a )?para (m[ií]|mis?|un|una|el|la|[eé]l|ella|nosotros)(?![a-zá-ú])/i.test(texto.trim())) {
-      decir("¡Perfecto! 😊 ¿Y qué necesita: una consulta general, una limpieza u otro tratamiento?", ["Consulta general", "Limpieza dental", "Control ortodoncia"]);
+      decir(`${hablaDeUnChico(texto) ? `¡Perfecto! 😊 Te cuento que atendemos a partir de los ${EDAD_MINIMA} años.` : "¡Perfecto! 😊"} ¿Y qué necesita: una consulta general, una limpieza u otro tratamiento?`, ["Consulta general", "Limpieza dental", "Control ortodoncia"]);
       return r;
     }
     if (e.paso === "tratamiento" && !i && texto.trim().length > 2 && texto.length <= 80 && !niega(texto) && !esPregunta(texto)) {
@@ -853,6 +861,7 @@ export async function conversar(previo: Estado | null, texto: string, s: Servici
       e.motivo = s.catalogo.tratamientos.find((t) => t.nombre === interes)?.agenda ?? CONSULTA;
       decir(`¡Claro que sí! 😊 Busquemos un turno por ${interes.toLowerCase()}.`);
     }
+    if (hablaDeUnChico(texto)) decir(`Te cuento que atendemos a partir de los ${EDAD_MINIMA} años 😊.`);
     anotar(true);
     // «Quiero que me vea la doctora»: es una consulta, no hace falta preguntar para qué.
     if (!e.motivo && /\b(doctora|dra|dentista|odontolog[oa]|revis\w+|chequeo|que me (vean?|atiendan?)|una consulta)\b/.test(corregir(texto))) e.motivo = CONSULTA;

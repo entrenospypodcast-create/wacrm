@@ -94,8 +94,8 @@ describe("pedir un turno", () => {
     expect(await decir("hola, que tal?")).toContain("Bienvenido");
     await decir("quiero que me vea la doctorea");
     expect(e).toMatchObject({ paso: "dia", motivo: "Consulta y evaluación" });
-    expect(await decir("aceptan seguro?")).toMatch(/recepción[\s\S]*día/);
-    expect(r.aviso).toContain("aceptan seguro");
+    expect(await decir("tienen estacionamiento?")).toMatch(/recepción[\s\S]*día/);
+    expect(r.aviso).toContain("tienen estacionamiento");
     expect(r.derivar).toBeFalsy();
   });
   it("contesta una pregunta en el medio y retoma", async () => {
@@ -195,8 +195,8 @@ describe("consultas, dudas y derivación", () => {
     for (const [t, x] of [
       ["Voy a pensarlo", "No hay ningún problema"], ["está muy caro", "alternativas de pago"], ["No tengo tiempo", "por la mañana o por la tarde"],
       ["solo estoy consultando", "Preguntame todo"], ["tengo mucho miedo al dentista", "Te entiendo perfectamente"], ["¿sos un robot?", "recepcionista virtual"],
-      ["aceptan tarjeta?", "tarjeta de crédito"], ["hacen endodoncia?", "te lo confirme recepción"], ["qué es un implante?", "reemplaza la raíz"],
-      ["qué puedo tomar para el dolor", "no puedo recomendarte"], ["me duele una muela", "¿El dolor es muy intenso"], ["puedo cancelar con tarjeta?", "tarjeta de crédito"],
+      ["aceptan tarjeta?", "débito o crédito"], ["hacen endodoncia?", "te lo confirme recepción"], ["qué es un implante?", "reemplaza la raíz"],
+      ["qué puedo tomar para el dolor", "no puedo recomendarte"], ["me duele una muela", "¿El dolor es muy intenso"], ["puedo cancelar con tarjeta?", "débito o crédito"], ["atienden niños?", "a partir de los 12 años"], ["trabajan con ips?", "no trabajamos con seguros"], ["dan factura?", "entregamos factura"], ["puedo pagar en cuotas?", "plan de pagos en cuotas"], ["tienen otros doctores?", "otros profesionales"], ["hay ortodoncista?", "te la responda recepción"],
     ]) { e = null; expect(await decir(t), t).toContain(x); expect(r.derivar, t).toBeFalsy(); }
   });
   it("da un precio solo si la clínica lo cargó y está vigente", async () => {
@@ -253,10 +253,10 @@ describe("consultas, dudas y derivación", () => {
     expect(t).toContain("Estamos en");
     expect(t).toContain("lunes a viernes");
     e = null;
-    t = await decir("aceptan tarjeta y dan factura?");
-    expect(t).toContain("tarjeta de crédito");
+    t = await decir("aceptan tarjeta y tienen estacionamiento?");
+    expect(t).toContain("débito o crédito");
     expect(t).toContain("te responde recepción");
-    expect(r.aviso).toContain("dan factura");
+    expect(r.aviso).toContain("tienen estacionamiento");
     e = null;
     expect(await decir("me duele una muela y quiero un turno")).toContain("muy intenso");
     expect(await decir("no, es leve")).toMatch(/día/);
@@ -280,6 +280,23 @@ describe("consultas, dudas y derivación", () => {
     await decir("gracias");
     expect(llamadas).toEqual([]);
     expect(e).toMatchObject({ paso: "nombre" });
+  });
+  it("no da turnos a menores de 12 años, y no confunde otras edades", async () => {
+    for (const t of ["quiero un turno para mi hija de 5 años", "turno para mi nene, tiene cinco añitos", "necesito dentista para mi bebé", "a mi hijo de 8 años le duele una muela"]) {
+      e = null;
+      expect(await decir(t), t).toContain("a partir de los 12 años, así que");
+      expect(e, t).toMatchObject({ paso: "libre" });
+    }
+    e = null;
+    await decir("turno limpieza");
+    expect(await decir("es para mi hijo de 7 años")).toContain("No dejé ningún turno");
+    for (const t of ["quiero un turno para mi hijo de 15 años", "quiero un turno para limpieza, me hice una hace 5 años", "quiero turno para mi hijo"]) {
+      e = null;
+      expect(await decir(t), t).not.toContain("no podemos darle");
+      expect(e!.accion, t).toBe("pedir");
+    }
+    e = null;
+    expect(await decir("cuanto sale una limpieza para niños")).toContain("costo");
   });
   it("manda el enlace de Google Maps con la ubicación y con el turno", async () => {
     expect(await decir("pasame el maps")).toContain("https://maps.app.goo.gl/io7jboSPJLZv9Ldn9");

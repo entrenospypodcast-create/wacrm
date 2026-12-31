@@ -129,6 +129,20 @@ interface MetaError {
   href?: string
 }
 
+/** Mensaje enviado desde la app de WhatsApp Business del celular vinculado. */
+interface PhoneEcho {
+  id: string
+  to?: string
+  to_user_id?: string
+  to_parent_user_id?: string
+  timestamp: string
+  type: string
+  text?: { body?: string }
+  image?: { caption?: string }
+  video?: { caption?: string }
+  document?: { caption?: string; filename?: string }
+}
+
 interface WhatsAppWebhookEntry {
   id: string
   changes: Array<{
@@ -146,6 +160,8 @@ interface WhatsAppWebhookEntry {
         parent_user_id?: string
       }>
       messages?: WhatsAppMessage[]
+      /** Lo que se escribe desde el celular de la clínica (`smb_message_echoes`). */
+      message_echoes?: PhoneEcho[]
       statuses?: Array<{
         id: string
         status: string
@@ -356,6 +372,19 @@ async function processWebhook(
 
       const value = change.value
 
+      if (change.field === 'smb_message_echoes') {
+        const accountId = await resolveAccountForPhoneNumber(
+          value.metadata?.phone_number_id,
+          signer
+        )
+        if (accountId) {
+          for (const echo of value.message_echoes ?? []) {
+            await processPhoneEcho(echo, accountId)
+          }
+        }
+        continue
+      }
+
       // Handle status updates
       if (value.statuses) {
         const statusAccountId = await resolveAccountForPhoneNumber(
@@ -439,6 +468,71 @@ async function processWebhook(
       }
     }
   }
+}
+
+/**
+ * La doctora contestó desde el celular de la clínica: se guarda en el chat como
+ * respuesta de una persona, igual que si la secretaria hubiera escrito desde el
+ * CRM, para que el bot no se cruce.
+ */
+async function processPhoneEcho(echo: PhoneEcho, accountId: string) {
+  // Borrados y ediciones no son mensajes nuevos.
+  if (echo.type === 'revoke' || echo.type === 'edit' || echo.type === 'reaction') return
+  const db = supabaseAdmin()
+  const identity = resolveInboundIdentity({
+    from: echo.to,
+    from_user_id: echo.to_user_id,
+    from_parent_user_id: echo.to_parent_user_id,
+  })
+  if (!hasUsableIdentity(identity)) return
+  const { data: config } = await db
+    .from('whatsapp_config')
+    .select('user_id')
+    .eq('account_id', accountId)
+    .limit(1)
+    .maybeSingle()
+  if (!config) return
+  const contactOutcome = await findOrCreateContact(accountId, config.user_id, identity)
+  if (!contactOutcome) return
+  const contactId = contactOutcome.contact.id
+  const convResult = await findOrCreateConversation(accountId, config.user_id, contactId)
+  if (!convResult) return
+
+  const texto =
+    echo.text?.body ?? echo.image?.caption ?? echo.video?.caption ??
+    echo.document?.caption ?? echo.document?.filename ?? `[${echo.type}]`
+  const { data: nuevas, error } = await db
+    .from('messages')
+    .upsert(
+      {
+        conversation_id: convResult.conversation.id,
+        sender_type: 'agent',
+        content_type: 'text',
+        content_text: texto,
+        message_id: echo.id,
+        status: 'sent',
+        created_at: metaTimestampToIso(echo.timestamp) ?? new Date().toISOString(),
+      },
+      { onConflict: 'conversation_id,message_id', ignoreDuplicates: true }
+    )
+    .select('id')
+  if (error) {
+    console.error('[webhook] no se pudo guardar el mensaje del celular:', error.message)
+    return
+  }
+  if (!nuevas?.length) return // Meta reintentó el mismo aviso
+
+  const ahora = new Date().toISOString()
+  await db
+    .from('conversations')
+    .update({ last_message_text: texto, last_message_at: ahora, updated_at: ahora })
+    .eq('id', convResult.conversation.id)
+  await db
+    .from('flow_runs')
+    .update({ status: 'paused_by_agent', ended_at: ahora, end_reason: 'agent_replied' })
+    .eq('account_id', accountId)
+    .eq('contact_id', contactId)
+    .eq('status', 'active')
 }
 
 async function handleStatusUpdate(

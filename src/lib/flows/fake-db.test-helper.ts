@@ -98,6 +98,15 @@ export function createFakeDb(tables: FakeTables, failingTables: ReadonlySet<stri
         tables[table].push(...inserted);
         return builder;
       },
+      upsert: (values: Row, opts?: { onConflict?: string; ignoreDuplicates?: boolean }) => {
+        const claves = (opts?.onConflict ?? "id").split(",");
+        const repetida = tables[table].some((r) => claves.every((k) => r[k] === values[k]));
+        if (!repetida) return (builder.insert as (v: Row) => unknown)(values);
+        if (!opts?.ignoreDuplicates) throw new Error("fake upsert: only ignoreDuplicates is supported");
+        op = "insert";
+        inserted = [];
+        return builder;
+      },
       maybeSingle: async () => {
         const result = execute();
         const data = Array.isArray(result.data) ? (result.data[0] ?? null) : null;

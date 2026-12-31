@@ -13,12 +13,20 @@ import { conversar, enProcesoDeTurno, SEGUIMIENTO, type Estado, type EstadoCrm, 
  * de `flow_runs`, que admite una sola activa por contacto.
  */
 type Db = ReturnType<typeof supabaseAdmin>;
-interface Opciones { recepcion?: boolean; turno_confirmado?: boolean; seguimiento_horas?: number }
+interface Opciones {
+  recepcion?: boolean;
+  /** Minutos que se da a la doctora o la secretaria para contestar antes de atender (0 = no espera). */
+  espera_minutos?: number;
+  /** Esperar también en los chats donde todavía no escribió ninguna persona. */
+  esperar_siempre?: boolean;
+  turno_confirmado?: boolean; seguimiento_horas?: number;
+}
 interface Flujo { id: string; user_id: string; trigger_config: Opciones | null }
 interface Corrida { id: string; status: string; vars: Record<string, unknown> | null; transition_seq: number | null; ended_at: string | null; started_at: string }
 
-/** El bot atiende las 24 horas: solo espera mientras alguien del equipo está escribiendo. */
-const CHARLA_HUMANA_MS = 15 * 6e4;
+/** Hasta cuánto después de su último mensaje se considera que una persona sigue en el chat. */
+const CHARLA_HUMANA_MS = 36e5;
+const ESPERA_MINUTOS = 3;
 const DERIVADO_MS = 12 * 36e5;
 const ETIQUETA_BAJA = "No enviar mensajes";
 const PREFIJO = "Estado: ";
@@ -36,6 +44,8 @@ export interface Entrada {
   metaMessageId: string;
   /** Recepción había cerrado el chat: el bot vuelve a atender. */
   estabaCerrada?: boolean;
+  /** Ya se esperó a recepción: atender si nadie contestó. */
+  vencida?: boolean;
 }
 
 const anotarError = (donde: string, err: unknown) =>
@@ -46,12 +56,48 @@ async function flujoDe(db: Db, accountId: string): Promise<Flujo | null> {
   return ((data ?? []) as Flujo[]).find((f) => f.trigger_config?.recepcion === true) ?? null;
 }
 
-/** ¿Lo último que se le contestó a este paciente lo escribió una persona, hace poco? */
-async function atiendePersona(db: Db, conversationId: string, ahora: Date, ventana = CHARLA_HUMANA_MS): Promise<boolean> {
+/** Quién contestó lo último, si fue hace menos de `ventana`. El celular de la clínica cuenta como persona. */
+async function ultimoEnContestar(db: Db, conversationId: string, ahora: Date, ventana: number): Promise<"agent" | "bot" | null> {
   const { data } = await db.from("messages").select("created_at, sender_type").eq("conversation_id", conversationId)
     .in("sender_type", ["agent", "bot"]).order("created_at", { ascending: false }).limit(1);
   const ultimo = (data as { created_at: string; sender_type: string }[] | null)?.[0];
-  return ultimo?.sender_type === "agent" && ahora.getTime() - Date.parse(ultimo.created_at) < ventana;
+  return ultimo && ahora.getTime() - Date.parse(ultimo.created_at) < ventana ? (ultimo.sender_type as "agent" | "bot") : null;
+}
+
+/**
+ * Lo que el paciente escribió desde la última respuesta, si `metaMessageId`
+ * sigue siendo el último mensaje del chat. `null` = alguien ya contestó, o el
+ * paciente escribió de nuevo y le toca a la espera de ese otro mensaje.
+ */
+async function sinContestar(db: Db, conversationId: string, metaMessageId: string): Promise<string | null> {
+  const { data } = await db.from("messages").select("sender_type, message_id, content_text, created_at").eq("conversation_id", conversationId)
+    .order("created_at", { ascending: false }).limit(10);
+  // WhatsApp manda la hora en segundos: a igual hora desempata el id, para que actúe una sola espera.
+  const mensajes = ((data ?? []) as { sender_type: string; message_id: string | null; content_text: string | null; created_at: string }[])
+    .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || (b.message_id ?? "").localeCompare(a.message_id ?? ""));
+  if (mensajes[0]?.message_id !== metaMessageId) return null;
+  const corte = mensajes.findIndex((m) => m.sender_type !== "customer");
+  return mensajes.slice(0, corte < 0 ? undefined : corte).reverse().map((m) => m.content_text?.trim()).filter(Boolean).join("\n");
+}
+
+/** Pone en marcha la espera. `false` si no se pudo: entonces se atiende ya, para no dejar al paciente sin respuesta. */
+async function esperarRecepcion(e: Entrada, minutos: number): Promise<boolean> {
+  const sitio = process.env.URL;
+  const secreto = process.env.AUTOMATION_CRON_SECRET;
+  if (!sitio || !secreto) return false;
+  try {
+    const r = await fetch(new URL("/.netlify/functions/esperar-recepcion-background", sitio), {
+      method: "POST",
+      headers: { "x-cron-secret": secreto, "Content-Type": "application/json" },
+      body: JSON.stringify({ minutos, entrada: e }),
+      redirect: "manual",
+      signal: AbortSignal.timeout(8000),
+    });
+    return r.status === 202;
+  } catch (err) {
+    anotarError("espera", err);
+    return false;
+  }
 }
 
 async function etiquetar(db: Db, accountId: string, userId: string, contactId: string, nombre: string, color = "#3b82f6") {
@@ -120,7 +166,17 @@ export async function atenderPorReglas(e: Entrada, ahora = new Date()): Promise<
     flujo = await flujoDe(db, e.accountId);
     if (!flujo) return null;
     if (e.tipo === "reaction") return { consumed: true, outcome: "no_match" };
-    if (!e.estabaCerrada && await atiendePersona(db, e.conversationId, ahora)) return { consumed: true, outcome: "no_match" };
+    const intencion = leerIntencion(e.texto);
+    const minutos = flujo.trigger_config?.espera_minutos ?? ESPERA_MINUTOS;
+    if (e.vencida) {
+      const pendiente = await sinContestar(db, e.conversationId, e.metaMessageId);
+      if (pendiente === null) return { consumed: true, outcome: "no_match" };
+      if (pendiente) e = { ...e, texto: pendiente };
+    } else if (minutos > 0 && !e.estabaCerrada && intencion !== "urgencia_grave") {
+      const ultimo = await ultimoEnContestar(db, e.conversationId, ahora, CHARLA_HUMANA_MS);
+      const esperar = ultimo === "agent" || (!ultimo && flujo.trigger_config?.esperar_siempre === true && intencion !== "urgencia");
+      if (esperar && await esperarRecepcion(e, minutos)) return { consumed: true, outcome: "no_match" };
+    }
     const { data: contacto } = await db.from("contacts").select("phone").eq("id", e.contactId).maybeSingle();
     const telefono = (contacto as { phone?: string } | null)?.phone ?? "";
     const { fecha: hoy } = relojParaguay(ahora);
@@ -139,9 +195,12 @@ export async function atenderPorReglas(e: Entrada, ahora = new Date()): Promise<
       }
       const ultima = corridas[0];
       const i = leerIntencion(e.texto);
+      let yaDerivado = false;
       if (!activa && !e.estabaCerrada && ultima?.status === "handed_off" && ahora.getTime() - Date.parse(ultima.ended_at ?? "") < DERIVADO_MS) {
-        // Lo que cuenta para recepción se deja en el chat; lo que el bot sabe contestar, lo contesta.
-        if (!i || i === "ok") return { consumed: true, outcome: "no_match" };
+        // Lo que el bot sabe contestar, lo contesta; lo demás es para recepción, y se le da su tiempo.
+        if (i === "ok") return { consumed: true, outcome: "no_match" };
+        if (!i && !e.vencida && minutos > 0 && await esperarRecepcion(e, minutos)) return { consumed: true, outcome: "no_match" };
+        yaDerivado = !i;
       }
       const guardado = (activa ?? ultima)?.vars as Partial<Estado> | null | undefined;
       const previo: Estado | null = activa && guardado?.paso
@@ -149,7 +208,12 @@ export async function atenderPorReglas(e: Entrada, ahora = new Date()): Promise<
         : guardado?.paso ? { paso: "libre", saludado: true, nombre: guardado.nombre, n: guardado.n } : null;
 
       const mudo = !e.texto.trim() || (e.tipo !== "text" && e.tipo !== "interactive" && e.tipo !== "button");
-      const r: Resultado = mudo
+      const r: Resultado = yaDerivado
+        ? {
+            estado: { ...previo, paso: "libre", saludado: true },
+            respuestas: [{ texto: "Tu consulta ya está con recepción y te van a responder por acá 😊. Mientras tanto, puedo ayudarte con turnos, horarios o tratamientos.", botones: ["Pedir un turno", "Ver tratamientos"] }],
+          }
+        : mudo
         ? {
             estado: previo ?? { paso: "libre", saludado: true },
             respuestas: [{ texto: "Recibí tu mensaje 😊, pero por acá todavía no puedo escuchar audios ni ver archivos. ¿Me lo escribís? Si preferís, te paso con recepción para que lo vean.", botones: ["Hablar con recepción"] }],
@@ -218,7 +282,7 @@ export async function enviarSeguimientos(db: Db, ahora = new Date()): Promise<nu
       for (const c of (filas ?? []) as { id: string; vars: Estado; transition_seq: number | null; last_advanced_at: string; contact_id: string; conversation_id: string }[]) {
         const pasadas = (ahora.getTime() - Date.parse(c.last_advanced_at)) / 36e5;
         if (pasadas < horas || pasadas > 23 || !c.vars?.paso || !enProcesoDeTurno(c.vars) || c.vars.seguimiento) continue;
-        if (await atiendePersona(db, c.conversation_id, ahora, DERIVADO_MS)) continue;
+        if (await ultimoEnContestar(db, c.conversation_id, ahora, DERIVADO_MS) === "agent") continue;
         if (baja) {
           const { data: tiene } = await db.from("contact_tags").select("id").eq("contact_id", c.contact_id).eq("tag_id", baja).limit(1);
           if (tiene?.length) continue;
